@@ -5,20 +5,27 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavType
@@ -59,9 +66,10 @@ fun JarvisNavGraph() {
             route = "module/{moduleName}",
             arguments = listOf(navArgument("moduleName") { type = NavType.StringType })
         ) { backStackEntry ->
-            val moduleName = backStackEntry.arguments?.getString("moduleName") ?: "MODULE"
-            ModulePlaceholderScreen(
-                moduleName = moduleName.uppercase(),
+            val rawName = backStackEntry.arguments?.getString("moduleName") ?: "MODULE"
+            val formattedTitle = rawName.replace("_", " ").uppercase()
+            ModuleScreenShell(
+                moduleTitle = formattedTitle,
                 onBack = { navController.popBackStack() }
             )
         }
@@ -69,52 +77,83 @@ fun JarvisNavGraph() {
 }
 
 @Composable
-private fun ModulePlaceholderScreen(
-    moduleName: String,
+private fun ModuleScreenShell(
+    moduleTitle: String,
     onBack: () -> Unit
 ) {
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val bgColor = MaterialTheme.colorScheme.background
-    val surfaceColor = MaterialTheme.colorScheme.surface
+    val cyan = Color(0xFF00E5FF)
+    val bgDark = Color(0xFF020712)
+    val cardDark = Color(0xFF071324)
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(bgColor)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
+            .background(bgDark)
+            .statusBarsPadding()
     ) {
-        Column(
+        Row(
             modifier = Modifier
-                .background(surfaceColor, RoundedCornerShape(16.dp))
-                .border(1.dp, primaryColor.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to HUD",
+                    tint = cyan
+                )
+            }
             Text(
-                text = "MODULE: $moduleName",
-                color = primaryColor,
-                fontSize = 18.sp,
+                text = moduleTitle,
+                color = cyan,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.5.sp
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = "UI Shell Verified. Full engine integration will be unlocked in upcoming phases.",
-                color = Color.LightGray,
-                fontSize = 14.sp
-            )
-            Spacer(modifier = Modifier.height(20.dp))
-            Button(
-                onClick = onBack,
-                colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .background(cardDark, RoundedCornerShape(18.dp))
+                    .border(1.dp, cyan.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = "RETURN TO HUD",
-                    color = Color.Black,
-                    fontWeight = FontWeight.Bold
+                    text = moduleTitle,
+                    color = Color.White,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.5.sp,
+                    textAlign = TextAlign.Center
                 )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "STATUS: UI SHELL VERIFIED (DEMO MODE)\nFull engine logic will be activated in its dedicated development phase.",
+                    color = Color.LightGray,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+                Button(
+                    onClick = onBack,
+                    colors = ButtonDefaults.buttonColors(containerColor = cyan)
+                ) {
+                    Text(
+                        text = "RETURN TO AI CORE",
+                        color = Color.Black,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
