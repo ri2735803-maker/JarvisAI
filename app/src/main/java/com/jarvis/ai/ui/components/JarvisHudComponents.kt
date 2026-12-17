@@ -1,5 +1,7 @@
 package com.jarvis.ai.ui.components
 
+import androidx.compose.ui.graphics.Path
+
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
