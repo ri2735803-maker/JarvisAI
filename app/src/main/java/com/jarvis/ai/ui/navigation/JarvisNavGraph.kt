@@ -34,6 +34,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.jarvis.ai.ui.screens.dashboard.JarvisDashboardScreen
+import com.jarvis.ai.ui.screens.modules.ApiConfigScreen
 import com.jarvis.ai.ui.screens.splash.JarvisSplashScreen
 
 @Composable
@@ -57,8 +58,18 @@ fun JarvisNavGraph() {
         composable("dashboard") {
             JarvisDashboardScreen(
                 onNavigate = { route ->
-                    navController.navigate("module/$route")
+                    if (route == "api_config") {
+                        navController.navigate("api_config")
+                    } else {
+                        navController.navigate("module/$route")
+                    }
                 }
+            )
+        }
+
+        composable("api_config") {
+            ApiConfigScreen(
+                onBack = { navController.popBackStack() }
             )
         }
 
@@ -138,7 +149,7 @@ private fun ModuleScreenShell(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "STATUS: UI SHELL VERIFIED (DEMO MODE)\nFull engine logic will be activated in its dedicated development phase.",
+                    text = "STATUS: UI SHELL VERIFIED\nFull engine logic will be activated in its dedicated phase.",
                     color = Color.LightGray,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
