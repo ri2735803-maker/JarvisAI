@@ -9,14 +9,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import com.jarvis.ai.ui.navigation.JarvisNavGraph
 import com.jarvis.ai.ui.theme.JarvisTheme
-import com.jarvis.ai.ui.theme.JarvisThemeType
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            JarvisTheme(themeType = JarvisThemeType.CYAN_CORE) {
+            JarvisTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     JarvisNavGraph()
                 }
