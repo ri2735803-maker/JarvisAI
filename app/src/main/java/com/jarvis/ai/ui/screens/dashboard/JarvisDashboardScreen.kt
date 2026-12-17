@@ -496,5 +496,3 @@ fun JarvisDashboardScreen(
                 }
             }
         }
-    }
-}
