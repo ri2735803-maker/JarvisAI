@@ -495,4 +495,3 @@ fun JarvisDashboardScreen(
                     )
                 }
             }
-        }
