@@ -457,5 +457,3 @@ class JarvisVoiceManager(private val context: Context) {
         try { speechRecognizer?.destroy(); speechRecognizer = null } catch (_: Exception) {}
         try { textToSpeech?.shutdown(); textToSpeech = null } catch (_: Exception) {}
         isTtsInitialized = false
-    }
-}
