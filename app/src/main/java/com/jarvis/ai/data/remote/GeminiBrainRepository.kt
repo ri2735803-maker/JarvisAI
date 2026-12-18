@@ -37,7 +37,7 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
         val selectedModel = prefs.getModelName().trim().ifEmpty { "gemini-2.5-flash" }
         val builtUri = Uri.Builder()
             .scheme("https")
-            .authority("https://googleapis.com")
+            .authority("generativelanguage" ".googleapis.com")
             .appendPath("v1beta")
             .appendPath("models")
             .appendPath("$selectedModel:generateContent")

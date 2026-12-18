@@ -1,6 +1,7 @@
 package com.jarvis.ai.ui.screens.dashboard
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -21,16 +22,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -50,7 +48,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -78,65 +75,51 @@ fun JarvisDashboardScreen(
     val voiceManager = remember { JarvisVoiceManager(context) }
 
     val voiceState by voiceManager.voiceState.collectAsState()
+    val isLiveSessionRunning by voiceManager.isLiveSessionRunning.collectAsState()
     val audioLevel by voiceManager.audioLevel.collectAsState()
-    val partialTranscript by voiceManager.partialTranscript.collectAsState()
     val errorMessage by voiceManager.errorMessage.collectAsState()
 
     var isThinking by remember { mutableStateOf(false) }
-    var statusSubtitle by remember { mutableStateOf("TAP CORE TO SPEAK") }
-    var liveCaption by remember { mutableStateOf("Ready for your command, Sir.") }
+    var statusSubtitle by remember { mutableStateOf("TAP CORE FOR LIVE VOICE") }
+    var currentSystemMode by remember { mutableStateOf("NORMAL") }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
             startVoiceServiceIfNeeded(context)
-            voiceManager.startListening(
-                languageTag = preferences.getVoiceLanguage(),
-                continuous = true
-            )
+            voiceManager.startLiveConversation(languageTag = preferences.getVoiceLanguage())
         } else {
-            statusSubtitle = "MICROPHONE PERMISSION DENIED"
-            liveCaption = "Please allow microphone permission to talk with JARVIS."
+            statusSubtitle = "MICROPHONE PERMISSION REQUIRED"
         }
     }
 
-    var currentSystemMode by remember { mutableStateOf("NORMAL") }
-
-    LaunchedEffect(voiceState, isThinking, errorMessage) {
+    LaunchedEffect(voiceState, isThinking, isLiveSessionRunning, errorMessage) {
         statusSubtitle = when {
-            isThinking -> "PROCESSING NEURAL RESPONSE..."
-            voiceState == VoiceEngineState.LISTENING -> "LISTENING... SPEAK NOW"
-            voiceState == VoiceEngineState.PROCESSING -> "ANALYZING VOICE..."
-            voiceState == VoiceEngineState.SPEAKING -> "SPEAKING (TAP TO INTERRUPT)"
+            isThinking -> "THINKING..."
+            voiceState == VoiceEngineState.LISTENING -> "LISTENING... TAP CORE TO STOP"
+            voiceState == VoiceEngineState.PROCESSING -> "PROCESSING..."
+            voiceState == VoiceEngineState.SPEAKING -> "SPEAKING... TAP CORE TO STOP"
+            isLiveSessionRunning -> "LIVE ACTIVE • TAP CORE TO STOP"
             !errorMessage.isNullOrBlank() -> errorMessage!!.uppercase()
-            else -> "TAP CORE TO SPEAK"
-        }
-    }
-
-    LaunchedEffect(partialTranscript) {
-        if (partialTranscript.isNotBlank()) {
-            liveCaption = partialTranscript
+            else -> "TAP CORE FOR LIVE VOICE"
         }
     }
 
     DisposableEffect(Unit) {
         voiceManager.setOnFinalSpeechListener { spokenText ->
-            liveCaption = "You: $spokenText"
             scope.launch {
                 isThinking = true
                 val result = brainRepository.askJarvis(spokenText, includeContext = true)
                 isThinking = false
                 result.onSuccess { reply ->
-                    liveCaption = reply
                     voiceManager.speakResponse(
                         text = reply,
                         speechRate = preferences.getVoiceSpeed(),
                         pitch = preferences.getVoicePitch()
                     )
                 }.onFailure { err ->
-                    val fallback = err.message ?: "Unable to process request right now, Sir."
-                    liveCaption = fallback
+                    val fallback = err.message ?: "Unable to connect right now, Sir."
                     voiceManager.speakResponse(
                         text = fallback,
                         speechRate = preferences.getVoiceSpeed(),
@@ -169,6 +152,7 @@ fun JarvisDashboardScreen(
                 onSelectRoute = { route ->
                     scope.launch { drawerState.close() }
                     voiceManager.stopAllVoiceActivity(manualStop = true)
+                    stopVoiceService(context)
                     onNavigate(route)
                 }
             )
@@ -225,6 +209,7 @@ fun JarvisDashboardScreen(
                 IconButton(
                     onClick = {
                         voiceManager.stopAllVoiceActivity(manualStop = true)
+                        stopVoiceService(context)
                         onNavigate("voice_settings")
                     }
                 ) {
@@ -246,17 +231,16 @@ fun JarvisDashboardScreen(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(290.dp)
+                        .size(305.dp)
                         .clip(CircleShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {
-                            if (voiceState != VoiceEngineState.IDLE || isThinking) {
+                            if (isLiveSessionRunning || voiceState != VoiceEngineState.IDLE || isThinking) {
                                 isThinking = false
                                 voiceManager.stopAllVoiceActivity(manualStop = true)
                                 stopVoiceService(context)
-                                statusSubtitle = "VOICE STOPPED • TAP TO SPEAK"
                             } else {
                                 val hasPermission = ContextCompat.checkSelfPermission(
                                     context,
@@ -264,9 +248,8 @@ fun JarvisDashboardScreen(
                                 ) == PackageManager.PERMISSION_GRANTED
                                 if (hasPermission) {
                                     startVoiceServiceIfNeeded(context)
-                                    voiceManager.startListening(
-                                        languageTag = preferences.getVoiceLanguage(),
-                                        continuous = true
+                                    voiceManager.startLiveConversation(
+                                        languageTag = preferences.getVoiceLanguage()
                                     )
                                 } else {
                                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -282,40 +265,22 @@ fun JarvisDashboardScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
                 Text(
                     text = statusSubtitle,
                     color = cyanAccent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.6.sp,
+                    letterSpacing = 1.8.sp,
                     textAlign = TextAlign.Center
                 )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Surface(
-                    color = Color(0xFF0B1426).copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = liveCaption,
-                        color = Color(0xFFE2E8F0),
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-                    )
-                }
             }
         }
     }
 }
 
-private fun startVoiceServiceIfNeeded(context: android.content.Context) {
+private fun startVoiceServiceIfNeeded(context: Context) {
     try {
         val intent = Intent(context, JarvisVoiceForegroundService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -327,7 +292,7 @@ private fun startVoiceServiceIfNeeded(context: android.content.Context) {
     }
 }
 
-private fun stopVoiceService(context: android.content.Context) {
+private fun stopVoiceService(context: Context) {
     try {
         val intent = Intent(context, JarvisVoiceForegroundService::class.java)
         context.stopService(intent)
