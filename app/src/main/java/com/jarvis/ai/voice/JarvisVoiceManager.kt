@@ -110,8 +110,8 @@ class JarvisVoiceManager(
 
     private fun configureGentlemanMaleVoice(
         preferredLocale: Locale,
-        customPitch: Float,
-        customSpeechRate: Float
+        customPitch: Float = 0.90f,
+        customSpeechRate: Float = 0.86f
     ) {
         val engine = tts ?: return
         engine.language = preferredLocale
@@ -156,8 +156,8 @@ class JarvisVoiceManager(
         } catch (_: Exception) {
         }
 
-        val safePitch = customPitch.coerceIn(0.75f, 1.05f)
-        val safeRate = customSpeechRate.coerceIn(0.80f, 1.15f)
+        val safePitch = customPitch.coerceIn(0.82f, 1.0f)
+        val safeRate = customSpeechRate.coerceIn(0.80f, 0.92f)
         engine.setPitch(safePitch)
         engine.setSpeechRate(safeRate)
     }
@@ -177,7 +177,7 @@ class JarvisVoiceManager(
         _errorMessage.value = null
         _isLiveSessionRunning.value = true
         stopSpeakingOnly()
-        scheduleNextListen(120L)
+        scheduleNextListen(80L)
     }
 
     fun stopAllVoiceActivity(manualStop: Boolean = true) {
@@ -186,7 +186,7 @@ class JarvisVoiceManager(
         mainHandler.removeCallbacksAndMessages(null)
         stopListeningInternal()
         stopSpeakingOnly()
-        restoreSystemStreams()
+        restoreAllAudioStreams()
         _audioLevel.value = 0f
         _voiceState.value = VoiceEngineState.IDLE
     }
@@ -194,31 +194,32 @@ class JarvisVoiceManager(
     fun speakResponse(
         text: String,
         languageTag: String = "auto",
-        pitch: Float = 0.84f,
-        speechRate: Float = 0.93f,
+        pitch: Float = 0.90f,
+        speechRate: Float = 0.86f,
         onDone: (() -> Unit)? = null
     ) {
         val cleanText = sanitizeTextForClearSpeech(text)
         if (cleanText.isEmpty()) {
             onDone?.invoke()
-            if (_isLiveSessionRunning.value) scheduleNextListen(250L)
+            if (_isLiveSessionRunning.value) scheduleNextListen(150L)
             return
         }
 
         stopListeningInternal()
-        restoreSystemStreams()
+        restoreAllAudioStreams()
         requestClearAudioFocus()
 
         if (!isTtsReady || tts == null) {
             onDone?.invoke()
-            if (_isLiveSessionRunning.value) scheduleNextListen(350L)
+            if (_isLiveSessionRunning.value) scheduleNextListen(200L)
             return
         }
 
         this.onSpeakCompletedCallback = onDone
         val hasBangla = cleanText.any { it in '\u0980'..'\u09FF' } || languageTag.startsWith("bn")
         val targetLocale = if (hasBangla) Locale("bn", "BD") else Locale.UK
-        configureGentlemanMaleVoice(targetLocale, pitch, speechRate)
+        val naturalRate = (speechRate * 0.90f).coerceIn(0.80f, 0.92f)
+        configureGentlemanMaleVoice(targetLocale, pitch, naturalRate)
 
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
@@ -254,6 +255,10 @@ class JarvisVoiceManager(
         return text
             .replace(Regex("[*#_`~>|\\[\\]()]"), " ")
             .replace(Regex("https?://\\S+"), "")
+            .replace("।", ". ")
+            .replace(",", ", ")
+            .replace("?", "? ")
+            .replace("!", "! ")
             .replace(Regex("\\s+"), " ")
             .trim()
     }
@@ -278,7 +283,7 @@ class JarvisVoiceManager(
         }
 
         stopListeningInternal()
-        muteSystemStreamsForBeep()
+        muteAllAudioStreamsForBeep()
 
         try {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
@@ -286,7 +291,6 @@ class JarvisVoiceManager(
                     override fun onReadyForSpeech(params: Bundle?) {
                         _partialTranscript.value = ""
                         _voiceState.value = VoiceEngineState.LISTENING
-                        mainHandler.postDelayed({ restoreSystemStreams() }, 550L)
                     }
 
                     override fun onBeginningOfSpeech() {}
@@ -306,23 +310,24 @@ class JarvisVoiceManager(
                     }
 
                     override fun onError(error: Int) {
-                        restoreSystemStreams()
                         _audioLevel.value = 0f
                         if (!_isLiveSessionRunning.value) {
+                            restoreAllAudioStreams()
                             _voiceState.value = VoiceEngineState.IDLE
                             return
                         }
                         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                            restoreAllAudioStreams()
                             _isLiveSessionRunning.value = false
                             _voiceState.value = VoiceEngineState.IDLE
                             _errorMessage.value = "Microphone permission required, Sir."
                         } else {
-                            scheduleNextListen(220L)
+                            scheduleNextListen(120L)
                         }
                     }
 
                     override fun onResults(results: Bundle?) {
-                        restoreSystemStreams()
+                        restoreAllAudioStreams()
                         _audioLevel.value = 0f
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val spokenText = matches?.firstOrNull()?.trim().orEmpty()
@@ -336,7 +341,7 @@ class JarvisVoiceManager(
                             _voiceState.value = VoiceEngineState.PROCESSING
                             onFinalSpeechResult?.invoke(spokenText)
                         } else if (_isLiveSessionRunning.value) {
-                            scheduleNextListen(200L)
+                            scheduleNextListen(100L)
                         } else {
                             _voiceState.value = VoiceEngineState.IDLE
                         }
@@ -366,15 +371,15 @@ class JarvisVoiceManager(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, recognitionLang)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
             }
 
             speechRecognizer?.startListening(intent)
         } catch (_: Exception) {
-            restoreSystemStreams()
+            restoreAllAudioStreams()
             if (_isLiveSessionRunning.value) {
-                scheduleNextListen(400L)
+                scheduleNextListen(200L)
             } else {
                 _voiceState.value = VoiceEngineState.IDLE
             }
@@ -391,27 +396,47 @@ class JarvisVoiceManager(
         speechRecognizer = null
     }
 
-    private fun muteSystemStreamsForBeep() {
+    private fun muteAllAudioStreamsForBeep() {
         if (isStreamsMutedForBeep) return
         try {
             savedMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
             savedNotifVolume = audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
             savedSystemVolume = audioManager.getStreamVolume(AudioManager.STREAM_SYSTEM)
 
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+            val streams = intArrayOf(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.STREAM_NOTIFICATION,
+                AudioManager.STREAM_SYSTEM,
+                AudioManager.STREAM_ALARM,
+                AudioManager.STREAM_RING
+            )
+            for (stream in streams) {
+                try {
+                    audioManager.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
+                } catch (_: Exception) {
+                }
+            }
             isStreamsMutedForBeep = true
         } catch (_: Exception) {
         }
     }
 
-    private fun restoreSystemStreams() {
+    private fun restoreAllAudioStreams() {
         if (!isStreamsMutedForBeep) return
         try {
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
+            val streams = intArrayOf(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.STREAM_NOTIFICATION,
+                AudioManager.STREAM_SYSTEM,
+                AudioManager.STREAM_ALARM,
+                AudioManager.STREAM_RING
+            )
+            for (stream in streams) {
+                try {
+                    audioManager.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0)
+                } catch (_: Exception) {
+                }
+            }
 
             if (savedMusicVolume > 0) audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
             if (savedNotifVolume > 0) audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotifVolume, 0)
