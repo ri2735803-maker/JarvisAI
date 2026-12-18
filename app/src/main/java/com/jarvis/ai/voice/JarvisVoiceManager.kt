@@ -328,4 +328,22 @@ class JarvisVoiceManager(private val context: Context) {
             }
         } catch (_: Exception) {}
     }
+
+    private fun abandonAudioFocus() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun release() {
+        stopAllVoiceActivity(manualStop = true)
+        try { speechRecognizer?.destroy(); speechRecognizer = null } catch (_: Exception) {}
+        try { textToSpeech?.shutdown(); textToSpeech = null } catch (_: Exception) {}
+        isTtsInitialized = false
+    }
 }
