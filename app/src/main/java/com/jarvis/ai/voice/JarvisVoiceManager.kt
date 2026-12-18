@@ -397,53 +397,11 @@ class JarvisVoiceManager(
     }
 
     private fun muteAllAudioStreamsForBeep() {
-        if (isStreamsMutedForBeep) return
-        try {
-            savedMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            savedNotifVolume = audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
-            savedSystemVolume = audioManager.getStreamVolume(AudioManager.STREAM_SYSTEM)
-
-            val streams = intArrayOf(
-                AudioManager.STREAM_MUSIC,
-                AudioManager.STREAM_NOTIFICATION,
-                AudioManager.STREAM_SYSTEM,
-                AudioManager.STREAM_ALARM,
-                AudioManager.STREAM_RING
-            )
-            for (stream in streams) {
-                try {
-                    audioManager.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
-                } catch (_: Exception) {
-                }
-            }
-            isStreamsMutedForBeep = true
-        } catch (_: Exception) {
-        }
+        // Do not alter device volume
     }
 
     private fun restoreAllAudioStreams() {
-        if (!isStreamsMutedForBeep) return
-        try {
-            val streams = intArrayOf(
-                AudioManager.STREAM_MUSIC,
-                AudioManager.STREAM_NOTIFICATION,
-                AudioManager.STREAM_SYSTEM,
-                AudioManager.STREAM_ALARM,
-                AudioManager.STREAM_RING
-            )
-            for (stream in streams) {
-                try {
-                    audioManager.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0)
-                } catch (_: Exception) {
-                }
-            }
-
-            if (savedMusicVolume > 0) audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
-            if (savedNotifVolume > 0) audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotifVolume, 0)
-            if (savedSystemVolume > 0) audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSystemVolume, 0)
-        } catch (_: Exception) {
-        }
-        isStreamsMutedForBeep = false
+        // Keep device volume untouched
     }
 
     private fun requestClearAudioFocus() {
