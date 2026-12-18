@@ -388,11 +388,6 @@ if (_isLiveSessionRunning.value) {
         }
         speechRecognizer = null
     }
-    private fun
-{
-        // Leave all device volumes untouched
-    }
-
     private fun requestClearAudioFocus() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
