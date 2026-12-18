@@ -151,6 +151,8 @@ class JarvisVoiceManager(
 
     fun startLiveConversation(
         languageTag: String = "auto",
+        pitch: Float = 0.84f,
+        speed: Float = 0.93f,
         onFinalSpeech: (String) -> Unit,
         onError: (String) -> Unit = {}
     ) {
@@ -175,6 +177,8 @@ class JarvisVoiceManager(
     fun speakResponse(
         text: String,
         languageTag: String = "auto",
+        pitch: Float = 0.84f,
+        speed: Float = 0.93f,
         onDone: (() -> Unit)? = null
     ) {
         val cleanText = sanitizeTextForClearSpeech(text)
