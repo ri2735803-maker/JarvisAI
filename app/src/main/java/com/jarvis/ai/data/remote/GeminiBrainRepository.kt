@@ -6,8 +6,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -20,7 +18,7 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
 
     companion object {
         private val conversationHistory = mutableListOf<Pair<String, String>>()
-        private const val MAX_HISTORY_TURNS = 10
+        private const val MAX_HISTORY_TURNS = 8
         private var cachedWorkingModel: String? = null
     }
 
@@ -43,7 +41,7 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
             return@withContext Result.success(generateLocalSmartReply(cleanPrompt))
         }
 
-        val candidateModels = resolveCandidateModels(apiKey)
+        val candidateModels = resolveFastCandidateModels()
         var lastError = "Unable to reach Gemini service."
 
         for (modelId in candidateModels) {
@@ -75,71 +73,15 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
         }
     }
 
-    private fun resolveCandidateModels(apiKey: String): List<String> {
+    private fun resolveFastCandidateModels(): List<String> {
         val ordered = LinkedHashSet<String>()
         cachedWorkingModel?.takeIf { it.isNotBlank() }?.let { ordered.add(it) }
-
         val saved = prefs.getModelName().trim()
         if (saved.isNotBlank()) ordered.add(saved)
-
-        val discovered = fetchLiveModelsFromApi(apiKey)
-        ordered.addAll(discovered)
-
-        ordered.addAll(
-            listOf(
-                "gemini-2.5-flash",
-                "gemini-2.5-flash-lite",
-                "gemini-2.5-pro",
-                "gemini-2.0-flash",
-                "gemini-flash-latest",
-                "gemini-pro-latest"
-            )
-        )
+        ordered.add("gemini-2.5-flash")
+        ordered.add("gemini-2.5-flash-lite")
+        ordered.add("gemini-2.0-flash")
         return ordered.toList()
-    }
-
-    private fun fetchLiveModelsFromApi(apiKey: String): List<String> {
-        val found = mutableListOf<String>()
-        var conn: HttpURLConnection? = null
-        try {
-            val uri = Uri.Builder()
-                .scheme("https")
-                .authority(apiHost())
-                .appendPath("v1beta")
-                .appendPath("models")
-                .build()
-
-            conn = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                setRequestProperty("x-goog-api-key", apiKey)
-                connectTimeout = 8000
-                readTimeout = 8000
-            }
-
-            if (conn.responseCode in 200..299) {
-                val raw = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-                val models = JSONObject(raw).optJSONArray("models") ?: JSONArray()
-                for (i in 0 until models.length()) {
-                    val item = models.optJSONObject(i) ?: continue
-                    val fullName = item.optString("name", "")
-                    val methods = item.optJSONArray("supportedGenerationMethods") ?: JSONArray()
-                    var supportsGenerate = false
-                    for (m in 0 until methods.length()) {
-                        if (methods.optString(m) == "generateContent") {
-                            supportsGenerate = true
-                            break
-                        }
-                    }
-                    if (supportsGenerate && fullName.startsWith("models/gemini")) {
-                        found.add(fullName.removePrefix("models/"))
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        } finally {
-            conn?.disconnect()
-        }
-        return found
     }
 
     private fun callGenerateContent(
@@ -158,7 +100,7 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
                 .appendEncodedPath("$modelId:generateContent")
                 .build()
 
-            val systemText = "You are JARVIS AI, an intelligent, respectful, concise personal Android AI assistant created by MD Siyam Taj. Always address the user respectfully as Sir. Reply in the same language the user speaks (Bangla, English, or Banglish)."
+            val systemText = "You are JARVIS AI, a polite, intelligent personal Android assistant created by MD Siyam Taj. Address the user as Sir. Keep answers concise (1 to 3 short sentences) for fast, clear voice delivery. CRITICAL LANGUAGE RULE: If the user speaks or types in Bangla OR Banglish (Bangla written in English letters like 'kemon acho' or 'kotha bolo'), ALWAYS reply in pure Bengali script (বাংলা অক্ষরে), NEVER write Bengali words using English letters. If the user writes in pure English, reply in clear English."
             val systemInstructionObj = JSONObject().put(
                 "parts",
                 JSONArray().put(JSONObject().put("text", systemText))
@@ -180,8 +122,8 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
             contentsArray.put(currentUserContent)
 
             val generationConfig = JSONObject()
-                .put("temperature", 0.7)
-                .put("maxOutputTokens", 1024)
+                .put("temperature", 0.6)
+                .put("maxOutputTokens", 350)
 
             val requestBody = JSONObject()
                 .put("systemInstruction", systemInstructionObj)
@@ -192,8 +134,8 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("x-goog-api-key", apiKey)
-                connectTimeout = 15000
-                readTimeout = 25000
+                connectTimeout = 8000
+                readTimeout = 12000
                 doOutput = true
             }
 
@@ -208,11 +150,14 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
 
             if (code in 200..299) {
                 val json = JSONObject(rawResponse)
-                val candidates = json.optJSONArray("candidates")
-                val firstCandidate = candidates?.optJSONObject(0)
-                val content = firstCandidate?.optJSONObject("content")
-                val parts = content?.optJSONArray("parts")
-                val replyText = parts?.optJSONObject(0)?.optString("text", "")?.trim().orEmpty()
+                val replyText = json.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text", "")
+                    ?.trim()
+                    .orEmpty()
 
                 if (replyText.isNotEmpty()) {
                     Result.success(replyText)
@@ -220,75 +165,38 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
                     Result.failure(Exception("Empty response from $modelId."))
                 }
             } else {
-                Result.failure(Exception(extractSafeErrorMessage(rawResponse, code)))
+                val parsed = try {
+                    JSONObject(rawResponse).optJSONObject("error")?.optString("message", "").orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                Result.failure(Exception("HTTP $code: ${parsed.take(100)}"))
             }
         } catch (_: UnknownHostException) {
             Result.failure(Exception("Network Error: No internet connection, Sir."))
         } catch (e: Exception) {
-            Result.failure(Exception("Connection interrupted: ${e.localizedMessage ?: "Unknown error"}"))
+            Result.failure(Exception("Connection interrupted: ${e.localizedMessage ?: "Error"}"))
         } finally {
             connection?.disconnect()
-        }
-    }
-
-    private fun extractSafeErrorMessage(rawError: String, statusCode: Int): String {
-        val parsedMessage = try {
-            JSONObject(rawError).optJSONObject("error")?.optString("message", "").orEmpty()
-        } catch (_: Exception) {
-            ""
-        }
-
-        return when (statusCode) {
-            400 -> "Bad Request: ${parsedMessage.take(120)}"
-            401 -> "Unauthorized: Invalid Gemini API key, Sir."
-            403 -> "Access Denied: API key does not have permission, Sir."
-            404 -> "Model not found for this API key."
-            429 -> "Rate limit reached. Trying next available model..."
-            500, 503 -> "Google AI server busy. Trying next model..."
-            else -> "HTTP $statusCode error from Gemini API."
         }
     }
 
     fun generateLocalSmartReply(userInput: String, isOfflineMode: Boolean = false): String {
         val clean = userInput.trim()
         val lower = clean.lowercase(Locale.getDefault())
-        val isBangla = clean.any { it in '\u0980'..'\u09FF' }
+        val isBangla = clean.any { it in '\u0980'..'\u09FF' } ||
+            listOf("kotha", "kemon", "tumi", "ami", "ki", "koro", "bolo").any { lower.contains(it) }
 
         val reply = when {
-            lower.contains("hello") || lower.contains("hi") || lower.contains("hey") ||
-            clean.contains("হ্যালো") || clean.contains("হাই") || lower.contains("assalamu") || clean.contains("সালাম") -> {
-                if (isBangla) {
-                    "স্বাগতম Sir! আমি JARVIS AI। এখন লোকাল স্মার্ট মোডে আছি—আপনাকে কীভাবে সাহায্য করতে পারি?"
-                } else {
-                    "At your service, Sir. I am running in Local Smart Core mode. How may I assist you?"
-                }
-            }
-            lower.contains("who are you") || lower.contains("your name") ||
-            clean.contains("তুমি কে") || clean.contains("তোমার নাম") -> {
-                if (isBangla) {
-                    "আমি JARVIS AI, Sir—আপনার ব্যক্তিগত অ্যান্ড্রয়েড এআই অ্যাসিস্ট্যান্ট।"
-                } else {
-                    "I am JARVIS AI, Sir—your personal Android artificial intelligence assistant."
-                }
-            }
-            lower.contains("time") || clean.contains("সময়") || clean.contains("কয়টা বাজে") -> {
+            lower.contains("time") || clean.contains("সময়") || lower.contains("koyta") -> {
                 val timeStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
                 if (isBangla) "এখন সময় $timeStr, Sir।" else "The current time is $timeStr, Sir."
             }
-            lower.contains("date") || lower.contains("today") || clean.contains("তারিখ") || clean.contains("আজ কি বার") -> {
-                val dateStr = SimpleDateFormat("EEEE, dd MMMM yyyy", Locale.getDefault()).format(Date())
-                if (isBangla) "আজ $dateStr, Sir।" else "Today is $dateStr, Sir."
-            }
             else -> {
-                val modeNote = if (isOfflineMode) {
-                    if (isBangla) "অফলাইন মোড চালু আছে" else "Offline Mode is active"
-                } else {
-                    if (isBangla) "API Key এখনো যুক্ত করা হয়নি" else "no Gemini API Key is configured yet"
-                }
                 if (isBangla) {
-                    "বুঝেছি Sir। বর্তমানে $modeNote, তাই আমি পূর্ণ অনলাইন উত্তর দিতে পারছি না। পূর্ণ এআই সুবিধার জন্য মেনু থেকে API Configuration-এ আপনার Gemini API Key যুক্ত করুন।"
+                    "জি Sir, আমি শুনছি। অফলাইন মোড চালু আছে, তাই পূর্ণ উত্তরের জন্য API Configuration-এ আপনার Gemini API Key যুক্ত করুন।"
                 } else {
-                    "Understood, Sir. Because $modeNote, I am operating on my Local Smart Core. Please add your Gemini API Key in API Configuration for full cloud intelligence."
+                    "At your service, Sir. Please configure your Gemini API Key in settings for full cloud intelligence."
                 }
             }
         }

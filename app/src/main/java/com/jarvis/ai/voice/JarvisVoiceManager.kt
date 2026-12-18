@@ -110,8 +110,8 @@ class JarvisVoiceManager(
 
     private fun configureGentlemanMaleVoice(
         preferredLocale: Locale,
-        customPitch: Float = 0.90f,
-        customSpeechRate: Float = 0.86f
+        customPitch: Float = 0.96f,
+        customSpeechRate: Float = 0.95f
     ) {
         val engine = tts ?: return
         engine.language = preferredLocale
@@ -186,16 +186,15 @@ class JarvisVoiceManager(
         mainHandler.removeCallbacksAndMessages(null)
         stopListeningInternal()
         stopSpeakingOnly()
-        restoreAllAudioStreams()
-        _audioLevel.value = 0f
+_audioLevel.value = 0f
         _voiceState.value = VoiceEngineState.IDLE
     }
 
     fun speakResponse(
         text: String,
         languageTag: String = "auto",
-        pitch: Float = 0.90f,
-        speechRate: Float = 0.86f,
+        pitch: Float = 0.96f,
+        speechRate: Float = 0.95f,
         onDone: (() -> Unit)? = null
     ) {
         val cleanText = sanitizeTextForClearSpeech(text)
@@ -206,8 +205,7 @@ class JarvisVoiceManager(
         }
 
         stopListeningInternal()
-        restoreAllAudioStreams()
-        requestClearAudioFocus()
+requestClearAudioFocus()
 
         if (!isTtsReady || tts == null) {
             onDone?.invoke()
@@ -218,7 +216,7 @@ class JarvisVoiceManager(
         this.onSpeakCompletedCallback = onDone
         val hasBangla = cleanText.any { it in '\u0980'..'\u09FF' } || languageTag.startsWith("bn")
         val targetLocale = if (hasBangla) Locale("bn", "BD") else Locale.UK
-        val naturalRate = (speechRate * 0.90f).coerceIn(0.80f, 0.92f)
+        val naturalRate = speechRate.coerceIn(0.85f, 1.15f)
         configureGentlemanMaleVoice(targetLocale, pitch, naturalRate)
 
         val params = Bundle().apply {
@@ -283,8 +281,7 @@ class JarvisVoiceManager(
         }
 
         stopListeningInternal()
-        muteAllAudioStreamsForBeep()
-
+        
         try {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
                 setRecognitionListener(object : RecognitionListener {
@@ -312,13 +309,11 @@ class JarvisVoiceManager(
                     override fun onError(error: Int) {
                         _audioLevel.value = 0f
                         if (!_isLiveSessionRunning.value) {
-                            restoreAllAudioStreams()
-                            _voiceState.value = VoiceEngineState.IDLE
+_voiceState.value = VoiceEngineState.IDLE
                             return
                         }
                         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                            restoreAllAudioStreams()
-                            _isLiveSessionRunning.value = false
+_isLiveSessionRunning.value = false
                             _voiceState.value = VoiceEngineState.IDLE
                             _errorMessage.value = "Microphone permission required, Sir."
                         } else {
@@ -327,8 +322,7 @@ class JarvisVoiceManager(
                     }
 
                     override fun onResults(results: Bundle?) {
-                        restoreAllAudioStreams()
-                        _audioLevel.value = 0f
+_audioLevel.value = 0f
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val spokenText = matches?.firstOrNull()?.trim().orEmpty()
                         _partialTranscript.value = ""
@@ -377,8 +371,7 @@ class JarvisVoiceManager(
 
             speechRecognizer?.startListening(intent)
         } catch (_: Exception) {
-            restoreAllAudioStreams()
-            if (_isLiveSessionRunning.value) {
+if (_isLiveSessionRunning.value) {
                 scheduleNextListen(200L)
             } else {
                 _voiceState.value = VoiceEngineState.IDLE
@@ -395,12 +388,8 @@ class JarvisVoiceManager(
         }
         speechRecognizer = null
     }
-
-    private fun muteAllAudioStreamsForBeep() {
-        // Leave all device volumes untouched
-    }
-
-    private fun restoreAllAudioStreams() {
+    private fun
+{
         // Leave all device volumes untouched
     }
 

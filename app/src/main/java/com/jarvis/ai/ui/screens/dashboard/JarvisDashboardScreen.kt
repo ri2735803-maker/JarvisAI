@@ -100,7 +100,9 @@ fun JarvisDashboardScreen(
 
     fun submitPromptToJarvis(promptText: String) {
         val clean = promptText.trim()
-        if (clean.isEmpty() || isThinking) return
+        if (clean.isEmpty()) return
+        if (clean.lowercase().trimEnd('.','!','?') in setOf("silent","stop","mute","চুপ")) { voiceManager.stopAllVoiceActivity(manualStop = true); stopVoiceService(context); statusSubtitle = "VOICE MUTED — TAP CORE TO RESUME"; typedQuery = ""; return }
+        if (isThinking) return
         scope.launch {
             isThinking = true
             val result = brainRepository.askJarvis(clean, includeContext = true)
