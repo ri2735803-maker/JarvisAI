@@ -237,23 +237,6 @@ class JarvisVoiceManager(
     }
 
     private fun sanitizeTextForClearSpeech(text: String): String {
-        return text
-            .replace(Regex("[*#_`~>|\\[\\]()]"), " ")
-            .replace(Regex("https?://\\S+"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-    }
-
-    private fun scheduleNextListen(delayMs: Long) {
-        mainHandler.removeCallbacksAndMessages(null)
-        if (!isContinuousMode) return
-        mainHandler.postDelayed({
-            if (isContinuousMode) {
-                beginSingleListenCycle()
-            }
-        }, delayMs)
-    }
-
     private fun beginSingleListenCycle() {
         if (!isContinuousMode) return
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -291,7 +274,6 @@ class JarvisVoiceManager(
                             _voiceState.value = VoiceEngineState.IDLE
                             return
                         }
-
                         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                             isContinuousMode = false
                             _voiceState.value = VoiceEngineState.IDLE
@@ -392,15 +374,9 @@ class JarvisVoiceManager(
             audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
             audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
 
-            if (savedMusicVolume > 0) {
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
-            }
-            if (savedNotifVolume > 0) {
-                audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotifVolume, 0)
-            }
-            if (savedSystemVolume > 0) {
-                audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSystemVolume, 0)
-            }
+            if (savedMusicVolume > 0) audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
+            if (savedNotifVolume > 0) audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotifVolume, 0)
+            if (savedSystemVolume > 0) audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSystemVolume, 0)
         } catch (_: Exception) {
         }
         isStreamsMutedForBeep = false
