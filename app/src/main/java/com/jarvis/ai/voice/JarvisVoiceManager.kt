@@ -14,27 +14,48 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import com.jarvis.ai.data.local.JarvisPreferences
-import com.jarvis.ai.service.JarvisVoiceForegroundService
-import com.jarvis.ai.ui.components.JarvisCoreState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
-class JarvisVoiceManager(
-    private val context: Context,
-    private val prefs: JarvisPreferences,
-    private val onStateChanged: (JarvisCoreState) -> Unit,
-    private val onSubtitleChanged: (String) -> Unit,
-    private val onAudioLevelChanged: (Float) -> Unit,
-    private val onUserSpeechFinalized: (String) -> Unit
-) {
+enum class VoiceEngineState {
+    IDLE,
+    LISTENING,
+    PROCESSING,
+    SPEAKING
+}
+
+class JarvisVoiceManager(private val context: Context) {
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
-    private var isTtsReady = false
-    private var isSessionActive = false
-    private var isCurrentlySpeaking = false
-    private var audioFocusRequest: AudioFocusRequest? = null
+    private var isTtsInitialized = false
+    private var isListeningActive = false
+    private var continuousConversationMode = false
+    private var isUserStopped = false
+    private var activeLanguageTag = "auto"
+
+    private var onFinalSpeechCallback: ((String) -> Unit)? = null
+
+    private val _voiceState = MutableStateFlow(VoiceEngineState.IDLE)
+    val voiceState: StateFlow<VoiceEngineState> = _voiceState.asStateFlow()
+
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+
+    private val _partialTranscript = MutableStateFlow("")
+    val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
+
+    private val _finalTranscript = MutableStateFlow("")
+    val finalTranscript: StateFlow<String> = _finalTranscript.asStateFlow()
+
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
     init {
         initTextToSpeech()
@@ -43,99 +64,79 @@ class JarvisVoiceManager(
     private fun initTextToSpeech() {
         textToSpeech = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                isTtsReady = true
-                textToSpeech?.language = Locale.US
+                isTtsInitialized = true
                 textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
-                        mainHandler.post {
-                            isCurrentlySpeaking = true
-                            onStateChanged(JarvisCoreState.SPEAKING)
-                            onAudioLevelChanged(0.65f)
-                        }
+                        _voiceState.value = VoiceEngineState.SPEAKING
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        mainHandler.post {
-                            isCurrentlySpeaking = false
-                            onAudioLevelChanged(0f)
-                            if (isSessionActive) {
-                                startListeningInternal()
-                            } else {
-                                onStateChanged(JarvisCoreState.IDLE)
-                            }
+                        abandonAudioFocus()
+                        _voiceState.value = VoiceEngineState.IDLE
+                        if (continuousConversationMode && !isUserStopped) {
+                            restartListeningWithDelay()
                         }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        mainHandler.post {
-                            isCurrentlySpeaking = false
-                            onAudioLevelChanged(0f)
-                            if (isSessionActive) {
-                                startListeningInternal()
-                            } else {
-                                onStateChanged(JarvisCoreState.IDLE)
-                            }
-                        }
+                        abandonAudioFocus()
+                        _voiceState.value = VoiceEngineState.IDLE
                     }
                 })
+            } else {
+                isTtsInitialized = false
             }
         }
     }
 
-    fun isVoiceSessionActive(): Boolean = isSessionActive
+    fun setOnFinalSpeechListener(listener: (String) -> Unit) {
+        onFinalSpeechCallback = listener
+    }
 
-    fun startVoiceSession() {
+    fun startListening(languageTag: String = "auto", continuous: Boolean = true) {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            onSubtitleChanged("Speech Recognition service unavailable on this device, Sir.")
-            onStateChanged(JarvisCoreState.IDLE)
+            _errorMessage.value = "Speech recognition service unavailable on this device."
+            _voiceState.value = VoiceEngineState.IDLE
             return
         }
-        isSessionActive = true
-        requestAudioFocus()
-        try {
-            JarvisVoiceForegroundService.start(context)
-        } catch (_: Exception) {
-        }
-        val greeting = "Yes, Sir. I'm listening."
-        onSubtitleChanged(greeting)
-        speakResponse(greeting)
-    }
 
-    fun interruptSpeakingAndListen() {
-        if (isCurrentlySpeaking) {
-            textToSpeech?.stop()
-            isCurrentlySpeaking = false
-            onAudioLevelChanged(0f)
-        }
-        if (isSessionActive) {
-            onSubtitleChanged("Interrupted. Listening, Sir...")
-            startListeningInternal()
-        }
-    }
+        activeLanguageTag = languageTag
+        continuousConversationMode = continuous
+        isUserStopped = false
+        _errorMessage.value = null
+        _partialTranscript.value = ""
 
-    fun stopVoiceSession(reason: String = "Voice session terminated, Sir.") {
-        isSessionActive = false
-        isCurrentlySpeaking = false
-        mainHandler.removeCallbacksAndMessages(null)
-        try {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-            speechRecognizer = null
-        } catch (_: Exception) {
+        mainHandler.post {
+            try {
+                if (speechRecognizer == null) {
+                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext).apply {
+                        setRecognitionListener(createRecognitionListener())
+                    }
+                }
+                if (isListeningActive) {
+                    speechRecognizer?.cancel()
+                }
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    if (languageTag != "auto") {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+                    } else {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                    }
+                }
+                isListeningActive = true
+                _voiceState.value = VoiceEngineState.LISTENING
+                speechRecognizer?.startListening(intent)
+            } catch (e: Exception) {
+                isListeningActive = false
+                _errorMessage.value = e.message ?: "Unable to start microphone."
+                _voiceState.value = VoiceEngineState.IDLE
+            }
         }
-        try {
-            textToSpeech?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            JarvisVoiceForegroundService.stop(context)
-        } catch (_: Exception) {
-        }
-        abandonAudioFocus()
-        onAudioLevelChanged(0f)
-        onStateChanged(JarvisCoreState.IDLE)
-        onSubtitleChanged(reason)
     }
 
     private fun createRecognitionListener(): RecognitionListener {
@@ -164,14 +165,13 @@ class JarvisVoiceManager(
             override fun onError(error: Int) {
                 _audioLevel.value = 0f
                 isListeningActive = false
-                val message = mapSpeechError(error)
                 if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                     _voiceState.value = VoiceEngineState.IDLE
                     if (continuousConversationMode && !isUserStopped) {
                         restartListeningWithDelay()
                     }
                 } else {
-                    _errorMessage.value = message
+                    _errorMessage.value = mapSpeechError(error)
                     _voiceState.value = VoiceEngineState.IDLE
                 }
             }
@@ -283,7 +283,7 @@ class JarvisVoiceManager(
         mainHandler.removeCallbacksAndMessages(null)
         mainHandler.postDelayed({
             if (continuousConversationMode && !isUserStopped && _voiceState.value == VoiceEngineState.IDLE) {
-                startListening(continuous = true)
+                startListening(languageTag = activeLanguageTag, continuous = true)
             }
         }, 450L)
     }
