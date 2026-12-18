@@ -39,7 +39,6 @@ class JarvisVoiceManager(
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
 
-    private var isContinuousMode = false
     private var activeLanguageTag = "auto"
     private var isStreamsMutedForBeep = false
     private var savedMusicVolume = -1
@@ -47,11 +46,19 @@ class JarvisVoiceManager(
     private var savedSystemVolume = -1
 
     private var onFinalSpeechResult: ((String) -> Unit)? = null
-    private var onVoiceErrorCallback: ((String) -> Unit)? = null
     private var onSpeakCompletedCallback: (() -> Unit)? = null
 
     private val _voiceState = MutableStateFlow(VoiceEngineState.IDLE)
     val voiceState: StateFlow<VoiceEngineState> = _voiceState.asStateFlow()
+
+    private val _isLiveSessionRunning = MutableStateFlow(false)
+    val isLiveSessionRunning: StateFlow<Boolean> = _isLiveSessionRunning.asStateFlow()
+
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
     private val _partialTranscript = MutableStateFlow("")
     val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
@@ -64,7 +71,7 @@ class JarvisVoiceManager(
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 isTtsReady = true
-                configureGentlemanMaleVoice(Locale.UK)
+                configureGentlemanMaleVoice(Locale.UK, 0.84f, 0.93f)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         mainHandler.post {
@@ -78,8 +85,8 @@ class JarvisVoiceManager(
                             val doneAction = onSpeakCompletedCallback
                             onSpeakCompletedCallback = null
                             doneAction?.invoke()
-                            if (isContinuousMode) {
-                                scheduleNextListen(320L)
+                            if (_isLiveSessionRunning.value) {
+                                scheduleNextListen(300L)
                             }
                         }
                     }
@@ -91,8 +98,8 @@ class JarvisVoiceManager(
                             val doneAction = onSpeakCompletedCallback
                             onSpeakCompletedCallback = null
                             doneAction?.invoke()
-                            if (isContinuousMode) {
-                                scheduleNextListen(450L)
+                            if (_isLiveSessionRunning.value) {
+                                scheduleNextListen(400L)
                             }
                         }
                     }
@@ -103,8 +110,8 @@ class JarvisVoiceManager(
 
     private fun configureGentlemanMaleVoice(
         preferredLocale: Locale,
-        customPitch: Float = 0.84f,
-        customSpeechRate: Float = 0.93f
+        customPitch: Float,
+        customSpeechRate: Float
     ) {
         val engine = tts ?: return
         engine.language = preferredLocale
@@ -149,30 +156,38 @@ class JarvisVoiceManager(
         } catch (_: Exception) {
         }
 
-        engine.setPitch(customPitch)
-        engine.setSpeechRate(customSpeechRate)
+        val safePitch = customPitch.coerceIn(0.75f, 1.05f)
+        val safeRate = customSpeechRate.coerceIn(0.80f, 1.15f)
+        engine.setPitch(safePitch)
+        engine.setSpeechRate(safeRate)
+    }
+
+    fun setOnSpeechRecognized(listener: (String) -> Unit) {
+        this.onFinalSpeechResult = listener
     }
 
     fun startLiveConversation(
         languageTag: String = "auto",
-        onFinalSpeech: ((String) -> Unit)? = null,
-        onError: (String) -> Unit = {}
+        onFinalSpeech: ((String) -> Unit)? = null
     ) {
         this.activeLanguageTag = languageTag
-        if (onFinalSpeech != null) this.onFinalSpeechResult = onFinalSpeech
-        this.onVoiceErrorCallback = onError
-        this.isContinuousMode = true
+        if (onFinalSpeech != null) {
+            this.onFinalSpeechResult = onFinalSpeech
+        }
+        _errorMessage.value = null
+        _isLiveSessionRunning.value = true
         stopSpeakingOnly()
         scheduleNextListen(120L)
     }
 
     fun stopAllVoiceActivity(manualStop: Boolean = true) {
-        isContinuousMode = false
+        _isLiveSessionRunning.value = false
         onSpeakCompletedCallback = null
         mainHandler.removeCallbacksAndMessages(null)
         stopListeningInternal()
         stopSpeakingOnly()
         restoreSystemStreams()
+        _audioLevel.value = 0f
         _voiceState.value = VoiceEngineState.IDLE
     }
 
@@ -186,7 +201,7 @@ class JarvisVoiceManager(
         val cleanText = sanitizeTextForClearSpeech(text)
         if (cleanText.isEmpty()) {
             onDone?.invoke()
-            if (isContinuousMode) scheduleNextListen(250L)
+            if (_isLiveSessionRunning.value) scheduleNextListen(250L)
             return
         }
 
@@ -196,7 +211,7 @@ class JarvisVoiceManager(
 
         if (!isTtsReady || tts == null) {
             onDone?.invoke()
-            if (isContinuousMode) scheduleNextListen(350L)
+            if (_isLiveSessionRunning.value) scheduleNextListen(350L)
             return
         }
 
@@ -245,19 +260,19 @@ class JarvisVoiceManager(
 
     private fun scheduleNextListen(delayMs: Long) {
         mainHandler.removeCallbacksAndMessages(null)
-        if (!isContinuousMode) return
+        if (!_isLiveSessionRunning.value) return
         mainHandler.postDelayed({
-            if (isContinuousMode) {
+            if (_isLiveSessionRunning.value) {
                 beginSingleListenCycle()
             }
         }, delayMs)
     }
 
     private fun beginSingleListenCycle() {
-        if (!isContinuousMode) return
+        if (!_isLiveSessionRunning.value) return
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            onVoiceErrorCallback?.invoke("Speech recognition unavailable on this device.")
-            isContinuousMode = false
+            _errorMessage.value = "Speech recognition unavailable on this device."
+            _isLiveSessionRunning.value = false
             _voiceState.value = VoiceEngineState.IDLE
             return
         }
@@ -275,10 +290,16 @@ class JarvisVoiceManager(
                     }
 
                     override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
+
+                    override fun onRmsChanged(rmsdB: Float) {
+                        val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                        _audioLevel.value = normalized
+                    }
+
                     override fun onBufferReceived(buffer: ByteArray?) {}
 
                     override fun onEndOfSpeech() {
+                        _audioLevel.value = 0f
                         if (_voiceState.value == VoiceEngineState.LISTENING) {
                             _voiceState.value = VoiceEngineState.PROCESSING
                         }
@@ -286,33 +307,35 @@ class JarvisVoiceManager(
 
                     override fun onError(error: Int) {
                         restoreSystemStreams()
-                        if (!isContinuousMode) {
+                        _audioLevel.value = 0f
+                        if (!_isLiveSessionRunning.value) {
                             _voiceState.value = VoiceEngineState.IDLE
                             return
                         }
                         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                            isContinuousMode = false
+                            _isLiveSessionRunning.value = false
                             _voiceState.value = VoiceEngineState.IDLE
-                            onVoiceErrorCallback?.invoke("Microphone permission required, Sir.")
+                            _errorMessage.value = "Microphone permission required, Sir."
                         } else {
-                            scheduleNextListen(240L)
+                            scheduleNextListen(220L)
                         }
                     }
 
                     override fun onResults(results: Bundle?) {
                         restoreSystemStreams()
+                        _audioLevel.value = 0f
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val spokenText = matches?.firstOrNull()?.trim().orEmpty()
                         _partialTranscript.value = ""
 
                         if (spokenText.isNotEmpty()) {
                             if (isSilenceCommand(spokenText)) {
-                                stopAllVoiceActivity()
+                                stopAllVoiceActivity(manualStop = true)
                                 return
                             }
                             _voiceState.value = VoiceEngineState.PROCESSING
                             onFinalSpeechResult?.invoke(spokenText)
-                        } else if (isContinuousMode) {
+                        } else if (_isLiveSessionRunning.value) {
                             scheduleNextListen(200L)
                         } else {
                             _voiceState.value = VoiceEngineState.IDLE
@@ -350,7 +373,7 @@ class JarvisVoiceManager(
             speechRecognizer?.startListening(intent)
         } catch (_: Exception) {
             restoreSystemStreams()
-            if (isContinuousMode) {
+            if (_isLiveSessionRunning.value) {
                 scheduleNextListen(400L)
             } else {
                 _voiceState.value = VoiceEngineState.IDLE
@@ -416,7 +439,7 @@ class JarvisVoiceManager(
     }
 
     fun release() {
-        stopAllVoiceActivity()
+        stopAllVoiceActivity(manualStop = true)
         try {
             tts?.shutdown()
         } catch (_: Exception) {
