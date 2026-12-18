@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.jarvis.ai.core.UniversalDeviceProfile
 import com.jarvis.ai.data.local.JarvisPreferences
 import com.jarvis.ai.data.remote.GeminiBrainRepository
 import com.jarvis.ai.service.JarvisVoiceForegroundService
@@ -276,7 +277,7 @@ fun JarvisDashboardScreen(
                     JarvisCoreOrb(
                         coreState = coreState,
                         audioLevel = audioLevel,
-                        reducedAnimation = preferences.isReducedAnimation(),
+                        reducedAnimation = preferences.isReducedAnimation() || UniversalDeviceProfile.shouldReduceAnimationsByDefault(context),
                         modifier = Modifier.fillMaxSize()
                     )
                 }
