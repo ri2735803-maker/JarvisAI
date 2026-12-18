@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,17 +19,27 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -46,7 +57,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,6 +80,7 @@ fun JarvisDashboardScreen(
     onNavigate: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
@@ -82,6 +96,31 @@ fun JarvisDashboardScreen(
     var isThinking by remember { mutableStateOf(false) }
     var statusSubtitle by remember { mutableStateOf("TAP CORE FOR LIVE VOICE") }
     var currentSystemMode by remember { mutableStateOf("NORMAL") }
+    var typedQuery by remember { mutableStateOf("") }
+
+    fun submitPromptToJarvis(promptText: String) {
+        val clean = promptText.trim()
+        if (clean.isEmpty() || isThinking) return
+        scope.launch {
+            isThinking = true
+            val result = brainRepository.askJarvis(clean, includeContext = true)
+            isThinking = false
+            result.onSuccess { reply ->
+                voiceManager.speakResponse(
+                    text = reply,
+                    speechRate = preferences.getVoiceSpeed(),
+                    pitch = preferences.getVoicePitch()
+                )
+            }.onFailure { err ->
+                val fallback = err.message ?: "Unable to connect right now, Sir."
+                voiceManager.speakResponse(
+                    text = fallback,
+                    speechRate = preferences.getVoiceSpeed(),
+                    pitch = preferences.getVoicePitch()
+                )
+            }
+        }
+    }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -108,25 +147,7 @@ fun JarvisDashboardScreen(
 
     DisposableEffect(Unit) {
         voiceManager.setOnFinalSpeechListener { spokenText ->
-            scope.launch {
-                isThinking = true
-                val result = brainRepository.askJarvis(spokenText, includeContext = true)
-                isThinking = false
-                result.onSuccess { reply ->
-                    voiceManager.speakResponse(
-                        text = reply,
-                        speechRate = preferences.getVoiceSpeed(),
-                        pitch = preferences.getVoicePitch()
-                    )
-                }.onFailure { err ->
-                    val fallback = err.message ?: "Unable to connect right now, Sir."
-                    voiceManager.speakResponse(
-                        text = fallback,
-                        speechRate = preferences.getVoiceSpeed(),
-                        pitch = preferences.getVoicePitch()
-                    )
-                }
-            }
+            submitPromptToJarvis(spokenText)
         }
         onDispose {
             voiceManager.release()
@@ -171,6 +192,8 @@ fun JarvisDashboardScreen(
                     )
                 )
                 .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
         ) {
             Row(
                 modifier = Modifier
@@ -180,9 +203,7 @@ fun JarvisDashboardScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = { scope.launch { drawerState.open() } }
-                ) {
+                IconButton(onClick = { scope.launch { drawerState.open() } }) {
                     Icon(
                         imageVector = Icons.Default.Menu,
                         contentDescription = "Open Menu",
@@ -231,7 +252,7 @@ fun JarvisDashboardScreen(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(305.dp)
+                        .size(285.dp)
                         .clip(CircleShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -265,7 +286,7 @@ fun JarvisDashboardScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(20.dp))
 
                 Text(
                     text = statusSubtitle,
@@ -275,6 +296,72 @@ fun JarvisDashboardScreen(
                     letterSpacing = 1.8.sp,
                     textAlign = TextAlign.Center
                 )
+            }
+
+            Surface(
+                color = Color(0xFF0A1426).copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, cyanAccent.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(28.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                ) {
+                    OutlinedTextField(
+                        value = typedQuery,
+                        onValueChange = { typedQuery = it },
+                        placeholder = {
+                            Text(
+                                text = "Message J.A.R.V.I.S...",
+                                color = Color(0xFF64748B),
+                                fontSize = 14.sp
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (typedQuery.isNotBlank()) {
+                                    val query = typedQuery
+                                    typedQuery = ""
+                                    focusManager.clearFocus()
+                                    submitPromptToJarvis(query)
+                                }
+                            }
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                            cursorColor = cyanAccent
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    IconButton(
+                        onClick = {
+                            if (typedQuery.isNotBlank()) {
+                                val query = typedQuery
+                                typedQuery = ""
+                                focusManager.clearFocus()
+                                submitPromptToJarvis(query)
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Send Message",
+                            tint = if (typedQuery.isNotBlank()) cyanAccent else Color(0xFF475569)
+                        )
+                    }
+                }
             }
         }
     }

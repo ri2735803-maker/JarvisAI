@@ -10,14 +10,18 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
-import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class GeminiBrainRepository(private val prefs: JarvisPreferences) {
 
     companion object {
         private val conversationHistory = mutableListOf<Pair<String, String>>()
+        private const val MAX_HISTORY_TURNS = 10
+        private var cachedWorkingModel: String? = null
     }
 
     fun clearConversationContext() {
@@ -26,125 +30,43 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
 
     fun getContextCount(): Int = conversationHistory.size / 2
 
+    private fun apiHost(): String = "generativelanguage" + ".googleapis.com"
+
     suspend fun askJarvis(userPrompt: String, includeContext: Boolean = true): Result<String> = withContext(Dispatchers.IO) {
-        val apiKey = prefs.getApiKey().trim()
-        if (apiKey.isBlank()) {
-            return@withContext Result.failure(
-                IllegalStateException("Invalid API Key: API Key is empty. Please enter a valid Gemini API Key.")
-            )
+        val cleanPrompt = userPrompt.trim()
+        if (cleanPrompt.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Empty prompt"))
         }
 
-        val selectedModel = prefs.getModelName().trim().ifEmpty { "gemini-2.5-flash" }
-        val builtUri = Uri.Builder()
-            .scheme("https")
-            .authority("generativelanguage" + ".googleapis.com")
-            .appendPath("v1beta")
-            .appendPath("models")
-            .appendPath("$selectedModel:generateContent")
-            .build()
-            .toString()
+        val apiKey = prefs.getGeminiApiKey().trim()
+        if (apiKey.isEmpty()) {
+            return@withContext Result.success(generateLocalSmartReply(cleanPrompt))
+        }
 
-        try {
-            val url = URL(builtUri)
-            val connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("x-goog-api-key", apiKey)
-                connectTimeout = 20000
-                readTimeout = 25000
-                doOutput = true
-            }
+        val candidateModels = resolveCandidateModels(apiKey)
+        var lastError = "Unable to reach Gemini service."
 
-            val systemPrompt = "You are J.A.R.V.I.S., an advanced personal AI assistant on Android developed by MD Siyam Taj. Always address the user respectfully as Sir. Keep answers clear, accurate, and natural. Reply in the same language the user uses (Bangla, English, or Banglish)."
-
-            val contentsArray = JSONArray()
-            if (includeContext) {
-                conversationHistory.takeLast(10).forEach { (role, text) ->
-                    contentsArray.put(JSONObject().apply {
-                        put("role", role)
-                        put("parts", JSONArray().apply {
-                            put(JSONObject().put("text", text))
-                        })
-                    })
-                }
-            }
-            contentsArray.put(JSONObject().apply {
-                put("role", "user")
-                put("parts", JSONArray().apply {
-                    put(JSONObject().put("text", userPrompt))
-                })
-            })
-
-            val requestJson = JSONObject().apply {
-                put("system_instruction", JSONObject().apply {
-                    put("parts", JSONArray().apply {
-                        put(JSONObject().put("text", systemPrompt))
-                    })
-                })
-                put("contents", contentsArray)
-            }
-
-            OutputStreamWriter(connection.outputStream, "UTF-8").use { writer ->
-                writer.write(requestJson.toString())
-                writer.flush()
-            }
-
-            val responseCode = connection.responseCode
-            val stream = if (responseCode in 200..299) connection.inputStream else connection.errorStream
-            val responseText = if (stream != null) {
-                BufferedReader(InputStreamReader(stream, "UTF-8")).use { it.readText() }
-            } else {
-                ""
-            }
-
-            if (responseCode in 200..299) {
-                val jsonResponse = JSONObject(responseText)
-                val reply = jsonResponse.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text")
-                    ?.trim()
-
-                if (!reply.isNullOrEmpty()) {
-                    if (includeContext) {
-                        conversationHistory.add("user" to userPrompt)
-                        conversationHistory.add("model" to reply)
+        for (modelId in candidateModels) {
+            val attempt = callGenerateContent(apiKey, modelId, cleanPrompt, includeContext)
+            if (attempt.isSuccess) {
+                cachedWorkingModel = modelId
+                val replyText = attempt.getOrThrow()
+                if (includeContext) {
+                    conversationHistory.add("user" to cleanPrompt)
+                    conversationHistory.add("model" to replyText)
+                    while (conversationHistory.size > MAX_HISTORY_TURNS * 2) {
+                        conversationHistory.removeAt(0)
                     }
-                    Result.success(reply)
-                } else {
-                    Result.failure(Exception("API Response Error: Received empty content from $selectedModel."))
                 }
+                return@withContext Result.success(replyText)
             } else {
-                val serverDetail = extractSafeErrorMessage(responseText, apiKey)
-                val formattedError = when (responseCode) {
-                    400 -> "Invalid Request / Invalid API Key (HTTP 400): $serverDetail"
-                    401 -> "Unauthorized / Invalid API Key (HTTP 401): $serverDetail"
-                    403 -> "Access Denied / Invalid API Key (HTTP 403): $serverDetail"
-                    404 -> "Model Not Found (HTTP 404): '$selectedModel' is unavailable. $serverDetail"
-                    429 -> "Quota Exceeded / Rate Limit (HTTP 429): Too many requests. $serverDetail"
-                    in 500..599 -> "Gemini Server Error (HTTP $responseCode): Google AI service temporarily unavailable."
-                    else -> "API Error (HTTP $responseCode): $serverDetail"
+                val msg = attempt.exceptionOrNull()?.message ?: "Error"
+                lastError = msg
+                if (msg.startsWith("Unauthorized") || msg.startsWith("Access Denied") || msg.startsWith("Network Error")) {
+                    return@withContext Result.failure(Exception(msg))
                 }
-                Result.failure(Exception(formattedError))
             }
-        } catch (e: SocketTimeoutException) {
-            Result.failure(Exception("Network Timeout: Connection to Gemini server timed out."))
-        } catch (e: UnknownHostException) {
-            Result.failure(Exception("Network Error: No internet connection or DNS lookup failed."))
-        } catch (e: Exception) {
-            val safeMsg = (e.localizedMessage ?: "Unexpected network failure").replace(apiKey, "[REDACTED]")
-            Result.failure(Exception("Network Error: $safeMsg"))
         }
-    }
 
-    private fun extractSafeErrorMessage(rawBody: String, apiKey: String): String {
-        return try {
-            val msg = JSONObject(rawBody).optJSONObject("error")?.optString("message") ?: "Check API configuration."
-            msg.replace(apiKey, "[REDACTED]")
-        } catch (e: Exception) {
-            "Unable to parse server error details."
-        }
+        return@withContext Result.failure(Exception(lastError))
     }
-}
