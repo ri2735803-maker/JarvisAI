@@ -101,7 +101,6 @@ class JarvisVoiceManager(
         }
     }
 
-    private fun configureGentlemanMaleVoice(preferredLocale: Locale) {
     private fun configureGentlemanMaleVoice(
         preferredLocale: Locale,
         customPitch: Float = 0.84f,
@@ -237,6 +236,23 @@ class JarvisVoiceManager(
     }
 
     private fun sanitizeTextForClearSpeech(text: String): String {
+        return text
+            .replace(Regex("[*#_`~>|\\[\\]()]"), " ")
+            .replace(Regex("https?://\\S+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun scheduleNextListen(delayMs: Long) {
+        mainHandler.removeCallbacksAndMessages(null)
+        if (!isContinuousMode) return
+        mainHandler.postDelayed({
+            if (isContinuousMode) {
+                beginSingleListenCycle()
+            }
+        }, delayMs)
+    }
+
     private fun beginSingleListenCycle() {
         if (!isContinuousMode) return
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -341,70 +357,3 @@ class JarvisVoiceManager(
             }
         }
     }
-
-    private fun stopListeningInternal() {
-        try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {
-        }
-        speechRecognizer = null
-    }
-
-    private fun muteSystemStreamsForBeep() {
-        if (isStreamsMutedForBeep) return
-        try {
-            savedMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            savedNotifVolume = audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
-            savedSystemVolume = audioManager.getStreamVolume(AudioManager.STREAM_SYSTEM)
-
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
-            isStreamsMutedForBeep = true
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun restoreSystemStreams() {
-        if (!isStreamsMutedForBeep) return
-        try {
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
-
-            if (savedMusicVolume > 0) audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
-            if (savedNotifVolume > 0) audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotifVolume, 0)
-            if (savedSystemVolume > 0) audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSystemVolume, 0)
-        } catch (_: Exception) {
-        }
-        isStreamsMutedForBeep = false
-    }
-
-    private fun requestClearAudioFocus() {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    .build()
-                audioManager.requestAudioFocus(focusRequest)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    fun release() {
-        stopAllVoiceActivity()
-        try {
-            tts?.shutdown()
-        } catch (_: Exception) {
-        }
-        tts = null
-    }
-}
