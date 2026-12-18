@@ -38,7 +38,7 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
             return@withContext Result.failure(IllegalArgumentException("Empty prompt"))
         }
 
-        val apiKey = prefs.getGeminiApiKey().trim()
+        val apiKey = prefs.getApiKey().trim()
         if (apiKey.isEmpty()) {
             return@withContext Result.success(generateLocalSmartReply(cleanPrompt))
         }
@@ -52,11 +52,7 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
                 cachedWorkingModel = modelId
                 val replyText = attempt.getOrThrow()
                 if (includeContext) {
-                    conversationHistory.add("user" to cleanPrompt)
-                    conversationHistory.add("model" to replyText)
-                    while (conversationHistory.size > MAX_HISTORY_TURNS * 2) {
-                        conversationHistory.removeAt(0)
-                    }
+                    recordTurn(cleanPrompt, replyText)
                 }
                 return@withContext Result.success(replyText)
             } else {
@@ -71,11 +67,19 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
         return@withContext Result.failure(Exception(lastError))
     }
 
+    private fun recordTurn(userText: String, modelText: String) {
+        conversationHistory.add("user" to userText)
+        conversationHistory.add("model" to modelText)
+        while (conversationHistory.size > MAX_HISTORY_TURNS * 2) {
+            conversationHistory.removeAt(0)
+        }
+    }
+
     private fun resolveCandidateModels(apiKey: String): List<String> {
         val ordered = LinkedHashSet<String>()
         cachedWorkingModel?.takeIf { it.isNotBlank() }?.let { ordered.add(it) }
 
-        val saved = prefs.getSelectedModel().trim()
+        val saved = prefs.getModelName().trim()
         if (saved.isNotBlank()) ordered.add(saved)
 
         val discovered = fetchLiveModelsFromApi(apiKey)
@@ -95,7 +99,7 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
     }
 
     private fun fetchLiveModelsFromApi(apiKey: String): List<String> {
-        val validModels = mutableListOf<String>()
+        val found = mutableListOf<String>()
         var conn: HttpURLConnection? = null
         try {
             val uri = Uri.Builder()
@@ -104,22 +108,20 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
                 .appendPath("v1beta")
                 .appendPath("models")
                 .build()
+
             conn = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                setRequestProperty("x-goog-api-key", apiKey)
                 connectTimeout = 8000
                 readTimeout = 8000
-                setRequestProperty("x-goog-api-key", apiKey)
             }
-            if (conn.responseCode in 200..299) {
-                val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                val root = JSONObject(body)
-                val models = root.optJSONArray("models") ?: JSONArray()
-                val flashCandidates = mutableListOf<String>()
-                val otherCandidates = mutableListOf<String>()
 
+            if (conn.responseCode in 200..299) {
+                val raw = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                val models = JSONObject(raw).optJSONArray("models") ?: JSONArray()
                 for (i in 0 until models.length()) {
                     val item = models.optJSONObject(i) ?: continue
-                    val rawName = item.optString("name", "")
+                    val fullName = item.optString("name", "")
                     val methods = item.optJSONArray("supportedGenerationMethods") ?: JSONArray()
                     var supportsGenerate = false
                     for (m in 0 until methods.length()) {
@@ -128,79 +130,73 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
                             break
                         }
                     }
-                    if (!supportsGenerate) continue
-
-                    val cleanId = rawName.removePrefix("models/")
-                    if (cleanId.contains("embedding") || cleanId.contains("imagen") || cleanId.contains("veo") || cleanId.contains("tts")) {
-                        continue
-                    }
-                    if (cleanId.contains("flash")) {
-                        flashCandidates.add(cleanId)
-                    } else if (cleanId.contains("gemini")) {
-                        otherCandidates.add(cleanId)
+                    if (supportsGenerate && fullName.startsWith("models/gemini")) {
+                        found.add(fullName.removePrefix("models/"))
                     }
                 }
-                validModels.addAll(flashCandidates)
-                validModels.addAll(otherCandidates)
             }
         } catch (_: Exception) {
         } finally {
             conn?.disconnect()
         }
-        return validModels
+        return found
     }
 
     private fun callGenerateContent(
         apiKey: String,
         modelId: String,
         prompt: String,
-        systemInstruction: String
-    ): BrainResult {
-        val uri = Uri.Builder()
-            .scheme("https")
-            .authority("https://googleapis.com")
-            .appendPath("v1beta")
-            .appendPath("models")
-            .appendEncodedPath("$modelId:generateContent")
-            .build()
-
-        val systemPart = JSONObject().put("text", systemInstruction)
-        val systemInstructionObj = JSONObject().put("parts", JSONArray().put(systemPart))
-
-        val contentsArray = JSONArray()
-        for (turn in conversationHistory) {
-            val partObj = JSONObject().put("text", turn.second)
-            val contentObj = JSONObject()
-                .put("role", turn.first)
-                .put("parts", JSONArray().put(partObj))
-            contentsArray.put(contentObj)
-        }
-
-        val currentUserPart = JSONObject().put("text", prompt)
-        val currentUserContent = JSONObject()
-            .put("role", "user")
-            .put("parts", JSONArray().put(currentUserPart))
-        contentsArray.put(currentUserContent)
-
-        val generationConfig = JSONObject()
-            .put("temperature", 0.7)
-            .put("maxOutputTokens", 1024)
-
-        val requestBody = JSONObject()
-            .put("systemInstruction", systemInstructionObj)
-            .put("contents", contentsArray)
-            .put("generationConfig", generationConfig)
-
-        val connection = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("x-goog-api-key", apiKey)
-            connectTimeout = 15000
-            readTimeout = 25000
-            doOutput = true
-        }
-
+        includeContext: Boolean
+    ): Result<String> {
+        var connection: HttpURLConnection? = null
         return try {
+            val uri = Uri.Builder()
+                .scheme("https")
+                .authority(apiHost())
+                .appendPath("v1beta")
+                .appendPath("models")
+                .appendEncodedPath("$modelId:generateContent")
+                .build()
+
+            val systemText = "You are JARVIS AI, an intelligent, respectful, concise personal Android AI assistant created by MD Siyam Taj. Always address the user respectfully as Sir. Reply in the same language the user speaks (Bangla, English, or Banglish)."
+            val systemInstructionObj = JSONObject().put(
+                "parts",
+                JSONArray().put(JSONObject().put("text", systemText))
+            )
+
+            val contentsArray = JSONArray()
+            if (includeContext) {
+                for (turn in conversationHistory) {
+                    val contentObj = JSONObject()
+                        .put("role", turn.first)
+                        .put("parts", JSONArray().put(JSONObject().put("text", turn.second)))
+                    contentsArray.put(contentObj)
+                }
+            }
+
+            val currentUserContent = JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+            contentsArray.put(currentUserContent)
+
+            val generationConfig = JSONObject()
+                .put("temperature", 0.7)
+                .put("maxOutputTokens", 1024)
+
+            val requestBody = JSONObject()
+                .put("systemInstruction", systemInstructionObj)
+                .put("contents", contentsArray)
+                .put("generationConfig", generationConfig)
+
+            connection = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("x-goog-api-key", apiKey)
+                connectTimeout = 15000
+                readTimeout = 25000
+                doOutput = true
+            }
+
             OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
                 writer.write(requestBody.toString())
                 writer.flush()
@@ -219,19 +215,19 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
                 val replyText = parts?.optJSONObject(0)?.optString("text", "")?.trim().orEmpty()
 
                 if (replyText.isNotEmpty()) {
-                    BrainResult.Success(replyText, modelId)
+                    Result.success(replyText)
                 } else {
-                    BrainResult.Error("Empty response received from model $modelId, Sir.", code)
+                    Result.failure(Exception("Empty response from $modelId."))
                 }
             } else {
-                val safeMsg = extractSafeErrorMessage(rawResponse, code)
-                val tryNext = code == 404 || code == 429 || code == 503
-                BrainResult.Error(safeMsg, code, shouldTryNextModel = tryNext)
+                Result.failure(Exception(extractSafeErrorMessage(rawResponse, code)))
             }
+        } catch (_: UnknownHostException) {
+            Result.failure(Exception("Network Error: No internet connection, Sir."))
         } catch (e: Exception) {
-            BrainResult.Error("Network connection interrupted, Sir. Please check your internet.", 0, shouldTryNextModel = false)
+            Result.failure(Exception("Connection interrupted: ${e.localizedMessage ?: "Unknown error"}"))
         } finally {
-            connection.disconnect()
+            connection?.disconnect()
         }
     }
 
@@ -243,12 +239,13 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
         }
 
         return when (statusCode) {
-            400 -> "Invalid request sent to Gemini API, Sir. ${parsedMessage.take(120)}"
-            401, 403 -> "Invalid or unauthorized API key, Sir. Please verify your key in API Configuration."
-            404 -> "Selected AI model is unavailable for this API key, Sir."
-            429 -> "API rate limit reached, Sir. Please wait a moment and try again."
-            500, 503 -> "Google AI servers are temporarily busy, Sir."
-            else -> "AI request failed (HTTP $statusCode), Sir."
+            400 -> "Bad Request: ${parsedMessage.take(120)}"
+            401 -> "Unauthorized: Invalid Gemini API key, Sir."
+            403 -> "Access Denied: API key does not have permission, Sir."
+            404 -> "Model not found for this API key."
+            429 -> "Rate limit reached. Trying next available model..."
+            500, 503 -> "Google AI server busy. Trying next model..."
+            else -> "HTTP $statusCode error from Gemini API."
         }
     }
 
