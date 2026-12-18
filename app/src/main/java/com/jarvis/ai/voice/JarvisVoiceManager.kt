@@ -102,6 +102,11 @@ class JarvisVoiceManager(
     }
 
     private fun configureGentlemanMaleVoice(preferredLocale: Locale) {
+    private fun configureGentlemanMaleVoice(
+        preferredLocale: Locale,
+        customPitch: Float = 0.84f,
+        customSpeechRate: Float = 0.93f
+    ) {
         val engine = tts ?: return
         engine.language = preferredLocale
 
@@ -145,14 +150,12 @@ class JarvisVoiceManager(
         } catch (_: Exception) {
         }
 
-        engine.setPitch(0.84f)
-        engine.setSpeechRate(0.93f)
+        engine.setPitch(customPitch)
+        engine.setSpeechRate(customSpeechRate)
     }
 
     fun startLiveConversation(
         languageTag: String = "auto",
-        pitch: Float = 0.84f,
-        speed: Float = 0.93f,
         onFinalSpeech: (String) -> Unit,
         onError: (String) -> Unit = {}
     ) {
@@ -178,7 +181,7 @@ class JarvisVoiceManager(
         text: String,
         languageTag: String = "auto",
         pitch: Float = 0.84f,
-        speed: Float = 0.93f,
+        speechRate: Float = 0.93f,
         onDone: (() -> Unit)? = null
     ) {
         val cleanText = sanitizeTextForClearSpeech(text)
@@ -201,7 +204,7 @@ class JarvisVoiceManager(
         this.onSpeakCompletedCallback = onDone
         val hasBangla = cleanText.any { it in '\u0980'..'\u09FF' } || languageTag.startsWith("bn")
         val targetLocale = if (hasBangla) Locale("bn", "BD") else Locale.UK
-        configureGentlemanMaleVoice(targetLocale)
+        configureGentlemanMaleVoice(targetLocale, pitch, speechRate)
 
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
