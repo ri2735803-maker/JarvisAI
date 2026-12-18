@@ -63,7 +63,12 @@ fun ApiConfigScreen(
     var apiKeyInput by remember { mutableStateOf(prefs.getApiKey()) }
     var selectedModel by remember { mutableStateOf(prefs.getModelName()) }
     var isKeyVisible by remember { mutableStateOf(false) }
-    var testStatus by remember { mutableStateOf(if (prefs.hasApiKey()) "API KEY SAVED • READY" else "NO API KEY CONFIGURED") }
+    var testStatus by remember {
+        mutableStateOf(
+            if (prefs.hasApiKey()) "STATUS: API KEY STORED IN VAULT (${prefs.getModelName()})"
+            else "STATUS: NO API KEY CONFIGURED"
+        )
+    }
     var isTesting by remember { mutableStateOf(false) }
 
     Column(
@@ -121,7 +126,7 @@ fun ApiConfigScreen(
                     IconButton(onClick = { isKeyVisible = !isKeyVisible }) {
                         Icon(
                             imageVector = if (isKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = "Toggle Key",
+                            contentDescription = "Toggle Key Visibility",
                             tint = cyan
                         )
                     }
@@ -150,7 +155,10 @@ fun ApiConfigScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (selected) cyan.copy(alpha = 0.2f) else bgDark)
                             .border(1.dp, if (selected) cyan else cyan.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
-                            .clickable { selectedModel = model }
+                            .clickable {
+                                selectedModel = model
+                                prefs.saveModelName(model)
+                            }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -168,16 +176,23 @@ fun ApiConfigScreen(
 
             Button(
                 onClick = {
-                    prefs.saveApiKey(apiKeyInput)
+                    val cleanedKey = apiKeyInput.trim()
+                    prefs.saveApiKey(cleanedKey)
                     prefs.saveModelName(selectedModel)
+
+                    if (cleanedKey.isEmpty()) {
+                        testStatus = "INVALID API KEY: Please enter your Gemini API Key first."
+                        return@Button
+                    }
+
                     isTesting = true
-                    testStatus = "TESTING CONNECTION WITH GEMINI..."
+                    testStatus = "SENDING LIVE VERIFICATION REQUEST TO $selectedModel..."
                     scope.launch {
-                        val result = repository.askJarvis("Reply with only: Neural Core Online, Sir.")
+                        val result = repository.askJarvis("Reply with exactly: Neural Core Online, Sir.")
                         isTesting = false
                         testStatus = result.fold(
-                            onSuccess = { "CONNECTED: $it" },
-                            onFailure = { "ERROR: ${it.message}" }
+                            onSuccess = { "VERIFIED ($selectedModel): $it" },
+                            onFailure = { it.message ?: "Unknown verification failure." }
                         )
                     }
                 },
@@ -186,7 +201,7 @@ fun ApiConfigScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = if (isTesting) "CONNECTING..." else "SAVE & TEST GEMINI BRAIN",
+                    text = if (isTesting) "VERIFYING WITH GEMINI..." else "SAVE & TEST GEMINI BRAIN",
                     color = Color.Black,
                     fontWeight = FontWeight.Bold
                 )
@@ -194,9 +209,15 @@ fun ApiConfigScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            val statusColor = when {
+                testStatus.startsWith("VERIFIED") -> Color(0xFF00FF66)
+                testStatus.startsWith("INVALID") || testStatus.startsWith("Unauthorized") || testStatus.startsWith("Access Denied") || testStatus.startsWith("Model Not Found") || testStatus.startsWith("Quota") || testStatus.startsWith("Network") || testStatus.startsWith("API") || testStatus.startsWith("Gemini Server") -> Color(0xFFFF5252)
+                else -> cyan
+            }
+
             Text(
                 text = testStatus,
-                color = if (testStatus.startsWith("CONNECTED")) Color(0xFF00FF66) else if (testStatus.startsWith("ERROR")) Color(0xFFFF5252) else cyan,
+                color = statusColor,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
             )
