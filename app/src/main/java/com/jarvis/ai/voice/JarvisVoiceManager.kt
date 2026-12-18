@@ -162,7 +162,7 @@ class JarvisVoiceManager(
         engine.setSpeechRate(safeRate)
     }
 
-    fun setOnSpeechRecognized(listener: (String) -> Unit) {
+    fun setOnFinalSpeechListener(listener: (String) -> Unit) {
         this.onFinalSpeechResult = listener
     }
 
