@@ -397,11 +397,11 @@ class JarvisVoiceManager(
     }
 
     private fun muteAllAudioStreamsForBeep() {
-        // Do not alter device volume
+        // Leave all device volumes untouched
     }
 
     private fun restoreAllAudioStreams() {
-        // Keep device volume untouched
+        // Leave all device volumes untouched
     }
 
     private fun requestClearAudioFocus() {
