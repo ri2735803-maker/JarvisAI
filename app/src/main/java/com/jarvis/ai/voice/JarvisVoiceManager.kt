@@ -155,18 +155,18 @@ class JarvisVoiceManager(
 
     fun startLiveConversation(
         languageTag: String = "auto",
-        onFinalSpeech: (String) -> Unit,
+        onFinalSpeech: ((String) -> Unit)? = null,
         onError: (String) -> Unit = {}
     ) {
         this.activeLanguageTag = languageTag
-        this.onFinalSpeechResult = onFinalSpeech
+        if (onFinalSpeech != null) this.onFinalSpeechResult = onFinalSpeech
         this.onVoiceErrorCallback = onError
         this.isContinuousMode = true
         stopSpeakingOnly()
         scheduleNextListen(120L)
     }
 
-    fun stopAllVoiceActivity() {
+    fun stopAllVoiceActivity(manualStop: Boolean = true) {
         isContinuousMode = false
         onSpeakCompletedCallback = null
         mainHandler.removeCallbacksAndMessages(null)
