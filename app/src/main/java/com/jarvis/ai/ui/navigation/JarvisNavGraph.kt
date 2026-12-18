@@ -1,24 +1,14 @@
 package com.jarvis.ai.ui.navigation
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -34,7 +24,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.jarvis.ai.ui.screens.dashboard.JarvisDashboardScreen
+import com.jarvis.ai.ui.screens.modules.AboutScreen
 import com.jarvis.ai.ui.screens.modules.ApiConfigScreen
+import com.jarvis.ai.ui.screens.modules.VoiceSettingsScreen
 import com.jarvis.ai.ui.screens.splash.JarvisSplashScreen
 
 @Composable
@@ -58,10 +50,11 @@ fun JarvisNavGraph() {
         composable("dashboard") {
             JarvisDashboardScreen(
                 onNavigate = { route ->
-                    if (route == "api_config") {
-                        navController.navigate("api_config")
-                    } else {
-                        navController.navigate("module/$route")
+                    when (route) {
+                        "api_config" -> navController.navigate("api_config")
+                        "voice_settings" -> navController.navigate("voice_settings")
+                        "about" -> navController.navigate("about")
+                        else -> navController.navigate("module/$route")
                     }
                 }
             )
@@ -73,68 +66,30 @@ fun JarvisNavGraph() {
             )
         }
 
-        composable(
-            route = "module/{moduleName}",
-            arguments = listOf(navArgument("moduleName") { type = NavType.StringType })
-        ) { backStackEntry ->
-            val rawName = backStackEntry.arguments?.getString("moduleName") ?: "MODULE"
-            val formattedTitle = rawName.replace("_", " ").uppercase()
-            ModuleScreenShell(
-                moduleTitle = formattedTitle,
+        composable("voice_settings") {
+            VoiceSettingsScreen(
                 onBack = { navController.popBackStack() }
             )
         }
-    }
-}
 
-@Composable
-private fun ModuleScreenShell(
-    moduleTitle: String,
-    onBack: () -> Unit
-) {
-    val cyan = Color(0xFF00E5FF)
-    val bgDark = Color(0xFF020712)
-    val cardDark = Color(0xFF071324)
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(bgDark)
-            .statusBarsPadding()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back to HUD",
-                    tint = cyan
-                )
-            }
-            Text(
-                text = moduleTitle,
-                color = cyan,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.5.sp
+        composable("about") {
+            AboutScreen(
+                onBack = { navController.popBackStack() }
             )
         }
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
+        composable(
+            route = "module/{moduleRoute}",
+            arguments = listOf(navArgument("moduleRoute") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val moduleRoute = backStackEntry.arguments?.getString("moduleRoute") ?: "module"
+            val moduleTitle = moduleRoute.replace("_", " ").uppercase()
+            val cyan = Color(0xFF00E5FF)
+
             Column(
                 modifier = Modifier
-                    .background(cardDark, RoundedCornerShape(18.dp))
-                    .border(1.dp, cyan.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .fillMaxSize()
+                    .background(Color(0xFF040A14))
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -156,7 +111,7 @@ private fun ModuleScreenShell(
                 )
                 Spacer(modifier = Modifier.height(22.dp))
                 Button(
-                    onClick = onBack,
+                    onClick = { navController.popBackStack() },
                     colors = ButtonDefaults.buttonColors(containerColor = cyan)
                 ) {
                     Text(

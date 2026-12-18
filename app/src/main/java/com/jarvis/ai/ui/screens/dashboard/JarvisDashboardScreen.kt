@@ -1,10 +1,14 @@
 package com.jarvis.ai.ui.screens.dashboard
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,32 +17,26 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,25 +45,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jarvis.ai.R
+import androidx.core.content.ContextCompat
 import com.jarvis.ai.data.local.JarvisPreferences
 import com.jarvis.ai.data.remote.GeminiBrainRepository
+import com.jarvis.ai.service.JarvisVoiceForegroundService
 import com.jarvis.ai.ui.components.JarvisCoreOrb
 import com.jarvis.ai.ui.components.JarvisCoreState
-import com.jarvis.ai.ui.components.JarvisHudDivider
-import com.jarvis.ai.ui.components.JarvisSymmetricWaveform
 import com.jarvis.ai.ui.navigation.JarvisDrawerContent
-import kotlinx.coroutines.delay
+import com.jarvis.ai.voice.JarvisVoiceManager
+import com.jarvis.ai.voice.VoiceEngineState
 import kotlinx.coroutines.launch
 
 @Composable
@@ -73,49 +69,105 @@ fun JarvisDashboardScreen(
     onNavigate: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val prefs = remember { JarvisPreferences(context) }
-    val brainRepository = remember { GeminiBrainRepository(prefs) }
-
-    val cyan = Color(0xFF00E5FF)
-    val bgTop = Color(0xFF020712)
-    val bgMid = Color(0xFF041022)
-    val bgBot = Color(0xFF01040A)
-
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
-    var systemMode by remember { mutableStateOf("ONLINE") }
-    var coreState by remember { mutableStateOf(JarvisCoreState.IDLE) }
-    var commandInput by remember { mutableStateOf("") }
-    val hasApiKey = prefs.hasApiKey()
-    var assistantSubtitle by remember {
-        mutableStateOf(
-            if (hasApiKey) "Gemini Neural Core Online. How may I assist you today, Sir?"
-            else "Local Neural Core Online. How may I assist you today, Sir?"
-        )
-    }
+    val preferences = remember { JarvisPreferences(context) }
+    val brainRepository = remember { GeminiBrainRepository(preferences) }
+    val voiceManager = remember { JarvisVoiceManager(context) }
 
-    LaunchedEffect(coreState) {
-        if (coreState == JarvisCoreState.SPEAKING) {
-            delay(3500)
-            coreState = JarvisCoreState.IDLE
-        } else if (coreState == JarvisCoreState.EXECUTING) {
-            delay(1800)
-            coreState = JarvisCoreState.IDLE
+    val voiceState by voiceManager.voiceState.collectAsState()
+    val audioLevel by voiceManager.audioLevel.collectAsState()
+    val partialTranscript by voiceManager.partialTranscript.collectAsState()
+    val errorMessage by voiceManager.errorMessage.collectAsState()
+
+    var isThinking by remember { mutableStateOf(false) }
+    var statusSubtitle by remember { mutableStateOf("TAP CORE TO SPEAK") }
+    var liveCaption by remember { mutableStateOf("Ready for your command, Sir.") }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceServiceIfNeeded(context)
+            voiceManager.startListening(
+                languageTag = preferences.getVoiceLanguage(),
+                continuous = true
+            )
+        } else {
+            statusSubtitle = "MICROPHONE PERMISSION DENIED"
+            liveCaption = "Please allow microphone permission to talk with JARVIS."
         }
     }
+
+    var currentSystemMode by remember { mutableStateOf("NORMAL") }
+
+    LaunchedEffect(voiceState, isThinking, errorMessage) {
+        statusSubtitle = when {
+            isThinking -> "PROCESSING NEURAL RESPONSE..."
+            voiceState == VoiceEngineState.LISTENING -> "LISTENING... SPEAK NOW"
+            voiceState == VoiceEngineState.PROCESSING -> "ANALYZING VOICE..."
+            voiceState == VoiceEngineState.SPEAKING -> "SPEAKING (TAP TO INTERRUPT)"
+            !errorMessage.isNullOrBlank() -> errorMessage!!.uppercase()
+            else -> "TAP CORE TO SPEAK"
+        }
+    }
+
+    LaunchedEffect(partialTranscript) {
+        if (partialTranscript.isNotBlank()) {
+            liveCaption = partialTranscript
+        }
+    }
+
+    DisposableEffect(Unit) {
+        voiceManager.setOnFinalSpeechListener { spokenText ->
+            liveCaption = "You: $spokenText"
+            scope.launch {
+                isThinking = true
+                val result = brainRepository.askJarvis(spokenText, includeContext = true)
+                isThinking = false
+                result.onSuccess { reply ->
+                    liveCaption = reply
+                    voiceManager.speakResponse(
+                        text = reply,
+                        speechRate = preferences.getVoiceSpeed(),
+                        pitch = preferences.getVoicePitch()
+                    )
+                }.onFailure { err ->
+                    val fallback = err.message ?: "Unable to process request right now, Sir."
+                    liveCaption = fallback
+                    voiceManager.speakResponse(
+                        text = fallback,
+                        speechRate = preferences.getVoiceSpeed(),
+                        pitch = preferences.getVoicePitch()
+                    )
+                }
+            }
+        }
+        onDispose {
+            voiceManager.release()
+            stopVoiceService(context)
+        }
+    }
+
+    val coreState = when {
+        isThinking || voiceState == VoiceEngineState.PROCESSING -> JarvisCoreState.THINKING
+        voiceState == VoiceEngineState.LISTENING -> JarvisCoreState.LISTENING
+        voiceState == VoiceEngineState.SPEAKING -> JarvisCoreState.SPEAKING
+        else -> JarvisCoreState.IDLE
+    }
+
+    val cyanAccent = Color(0xFF00E5FF)
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
             JarvisDrawerContent(
-                currentSystemMode = systemMode,
-                onSystemModeChange = { newMode ->
-                    systemMode = newMode
-                    assistantSubtitle = "System switched to $newMode MODE, Sir."
-                },
+                currentSystemMode = currentSystemMode,
+                onSystemModeChange = { mode -> currentSystemMode = mode },
                 onSelectRoute = { route ->
                     scope.launch { drawerState.close() }
+                    voiceManager.stopAllVoiceActivity(manualStop = true)
                     onNavigate(route)
                 }
             )
@@ -124,242 +176,160 @@ fun JarvisDashboardScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(bgTop, bgMid, bgBot)))
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(cyan.copy(alpha = 0.16f), Color.Transparent),
-                        center = Offset(w / 2f, 0f),
-                        radius = w * 0.8f
-                    ),
-                    center = Offset(w / 2f, 0f),
-                    radius = w * 0.8f
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF030712),
+                            Color(0xFF060E1F),
+                            Color(0xFF020617)
+                        )
+                    )
                 )
+                .statusBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .align(Alignment.TopCenter),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = { scope.launch { drawerState.open() } }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Menu,
+                        contentDescription = "Open Menu",
+                        tint = cyanAccent
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "J.A.R.V.I.S.",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 3.sp
+                    )
+                    Text(
+                        text = "MODE: $currentSystemMode",
+                        color = cyanAccent.copy(alpha = 0.8f),
+                        fontSize = 10.sp,
+                        letterSpacing = 1.5.sp
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        voiceManager.stopAllVoiceActivity(manualStop = true)
+                        onNavigate("voice_settings")
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Voice Settings",
+                        tint = cyanAccent
+                    )
+                }
             }
 
             Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Default.Menu, contentDescription = "Menu", tint = cyan, modifier = Modifier.size(28.dp))
-                        }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_jarvis_logo),
-                            contentDescription = "JARVIS",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(34.dp).clip(CircleShape).border(1.dp, cyan, CircleShape)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text("J.A.R.V.I.S. AI", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
-                            Text(
-                                text = if (prefs.hasApiKey()) "$systemMode • GEMINI ACTIVE" else "$systemMode • LOCAL CORE",
-                                color = Color(0xFF00FF66),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                    Row {
-                        IconButton(onClick = { onNavigate("notifications") }) {
-                            Icon(Icons.Default.Notifications, contentDescription = "Alerts", tint = cyan)
-                        }
-                        IconButton(onClick = { onNavigate("settings") }) {
-                            Icon(Icons.Default.Settings, contentDescription = "Settings", tint = cyan)
-                        }
-                    }
-                }
-
                 Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center
+                        .size(290.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (voiceState != VoiceEngineState.IDLE || isThinking) {
+                                isThinking = false
+                                voiceManager.stopAllVoiceActivity(manualStop = true)
+                                stopVoiceService(context)
+                                statusSubtitle = "VOICE STOPPED • TAP TO SPEAK"
+                            } else {
+                                val hasPermission = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPermission) {
+                                    startVoiceServiceIfNeeded(context)
+                                    voiceManager.startListening(
+                                        languageTag = preferences.getVoiceLanguage(),
+                                        continuous = true
+                                    )
+                                } else {
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        }
                 ) {
                     JarvisCoreOrb(
                         coreState = coreState,
-                        modifier = Modifier
-                            .size(310.dp)
-                            .clickable {
-                                coreState = when (coreState) {
-                                    JarvisCoreState.IDLE -> JarvisCoreState.LISTENING
-                                    JarvisCoreState.LISTENING -> JarvisCoreState.THINKING
-                                    JarvisCoreState.THINKING -> JarvisCoreState.SPEAKING
-                                    JarvisCoreState.SPEAKING -> JarvisCoreState.EXECUTING
-                                    JarvisCoreState.EXECUTING -> JarvisCoreState.IDLE
-                                }
-                            }
+                        audioLevel = audioLevel,
+                        reducedAnimation = preferences.isReducedAnimation(),
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
 
-                val stateAccent = when (coreState) {
-                    JarvisCoreState.IDLE -> cyan
-                    JarvisCoreState.LISTENING -> Color(0xFF00FFA3)
-                    JarvisCoreState.THINKING -> Color(0xFF38BDF8)
-                    JarvisCoreState.SPEAKING -> Color(0xFF00F0FF)
-                    JarvisCoreState.EXECUTING -> Color(0xFFFFB703)
-                }
+                Spacer(modifier = Modifier.height(20.dp))
 
-                JarvisHudDivider(
-                    statusLabel = coreState.name,
-                    stateColor = stateAccent,
-                    modifier = Modifier.padding(horizontal = 16.dp)
+                Text(
+                    text = statusSubtitle,
+                    color = cyanAccent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.6.sp,
+                    textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .padding(horizontal = 24.dp)
-                        .verticalScroll(rememberScrollState()),
-                    contentAlignment = Alignment.Center
+                Surface(
+                    color = Color(0xFF0B1426).copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = assistantSubtitle,
-                        color = Color.White.copy(alpha = 0.92f),
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center
+                        text = liveCaption,
+                        color = Color(0xFFE2E8F0),
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                     )
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                JarvisSymmetricWaveform(
-                    isActive = coreState != JarvisCoreState.IDLE,
-                    stateColor = stateAccent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp)
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF061629))
-                            .border(
-                                2.dp,
-                                if (coreState == JarvisCoreState.LISTENING) Color(0xFF00FFA3) else cyan,
-                                CircleShape
-                            )
-                            .clickable {
-                                if (coreState == JarvisCoreState.LISTENING) {
-                                    coreState = JarvisCoreState.IDLE
-                                    assistantSubtitle = "Voice capture paused, Sir."
-                                } else {
-                                    coreState = JarvisCoreState.LISTENING
-                                    assistantSubtitle = "Listening for your command, Sir..."
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (coreState == JarvisCoreState.LISTENING) Icons.Default.Stop else Icons.Default.Mic,
-                            contentDescription = "Microphone",
-                            tint = if (coreState == JarvisCoreState.LISTENING) Color(0xFF00FFA3) else cyan,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    OutlinedTextField(
-                        value = commandInput,
-                        onValueChange = { commandInput = it },
-                        placeholder = { Text("Command JARVIS...", color = Color.Gray, fontSize = 14.sp) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = cyan,
-                            unfocusedBorderColor = cyan.copy(alpha = 0.55f),
-                            focusedContainerColor = Color(0xFF040D1A).copy(alpha = 0.85f),
-                            unfocusedContainerColor = Color(0xFF040D1A).copy(alpha = 0.75f),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            cursorColor = cyan
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF061629))
-                            .border(1.5.dp, cyan, CircleShape)
-                            .clickable {
-                                val cmd = commandInput.trim()
-                                if (cmd.isNotEmpty()) {
-                                    commandInput = ""
-                                    coreState = JarvisCoreState.THINKING
-                                    assistantSubtitle = "Analyzing \"$cmd\"..."
-                                    scope.launch {
-                                        if (prefs.hasApiKey()) {
-                                            val reply = brainRepository.askJarvis(cmd)
-                                            assistantSubtitle = reply.getOrElse { "Notice: ${it.message}" }
-                                        } else {
-                                            delay(700)
-                                            assistantSubtitle = generateLocalSmartReply(cmd)
-                                        }
-                                        coreState = JarvisCoreState.SPEAKING
-                                    }
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send",
-                            tint = cyan,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
                 }
             }
         }
     }
 }
 
-private fun generateLocalSmartReply(input: String): String {
-    val q = input.lowercase()
-    return when {
-        q.contains("hello") || q.contains("hi") || q.contains("jarvis") ->
-            "At your service, Sir. All local systems are online and operational."
-        q.contains("time") || q.contains("somoy") || q.contains("সময়") ->
-            "Current system time is ${java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())}, Sir."
-        q.contains("date") || q.contains("tarikh") || q.contains("তারিখ") ->
-            "Today is ${java.text.SimpleDateFormat("EEEE, dd MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date())}, Sir."
-        q.contains("who are you") || q.contains("ke tumi") || q.contains("কে তুমি") ->
-            "I am J.A.R.V.I.S., your personal Android AI assistant built for Redmi Note 14 5G, Sir."
-        else ->
-            "Command \"$input\" acknowledged, Sir. Local Core is active."
+private fun startVoiceServiceIfNeeded(context: android.content.Context) {
+    try {
+        val intent = Intent(context, JarvisVoiceForegroundService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+    } catch (_: Exception) {
+    }
+}
+
+private fun stopVoiceService(context: android.content.Context) {
+    try {
+        val intent = Intent(context, JarvisVoiceForegroundService::class.java)
+        context.stopService(intent)
+    } catch (_: Exception) {
     }
 }

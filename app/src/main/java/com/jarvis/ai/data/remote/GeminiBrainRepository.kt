@@ -1,5 +1,6 @@
 package com.jarvis.ai.data.remote
 
+import android.net.Uri
 import com.jarvis.ai.data.local.JarvisPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,10 +17,16 @@ import java.net.UnknownHostException
 class GeminiBrainRepository(private val prefs: JarvisPreferences) {
 
     companion object {
-        private const val BASE_URL = "https://googleapis.com"
+        private val conversationHistory = mutableListOf<Pair<String, String>>()
     }
 
-    suspend fun askJarvis(userPrompt: String): Result<String> = withContext(Dispatchers.IO) {
+    fun clearConversationContext() {
+        conversationHistory.clear()
+    }
+
+    fun getContextCount(): Int = conversationHistory.size / 2
+
+    suspend fun askJarvis(userPrompt: String, includeContext: Boolean = true): Result<String> = withContext(Dispatchers.IO) {
         val apiKey = prefs.getApiKey().trim()
         if (apiKey.isBlank()) {
             return@withContext Result.failure(
@@ -28,10 +35,17 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
         }
 
         val selectedModel = prefs.getModelName().trim().ifEmpty { "gemini-2.5-flash" }
-        val endpointUrl = "$BASE_URL/$selectedModel:generateContent"
+        val builtUri = Uri.Builder()
+            .scheme("https")
+            .authority("https://googleapis.com")
+            .appendPath("v1beta")
+            .appendPath("models")
+            .appendPath("$selectedModel:generateContent")
+            .build()
+            .toString()
 
         try {
-            val url = URL(endpointUrl)
+            val url = URL(builtUri)
             val connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -41,7 +55,25 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
                 doOutput = true
             }
 
-            val systemPrompt = "You are J.A.R.V.I.S., an advanced personal AI assistant on Android. Address the user respectfully as Sir. Keep answers concise, accurate, and natural. Reply in the same language the user uses (Bangla, English, or Banglish)."
+            val systemPrompt = "You are J.A.R.V.I.S., an advanced personal AI assistant on Android developed by MD Siyam Taj. Always address the user respectfully as Sir. Keep answers clear, accurate, and natural. Reply in the same language the user uses (Bangla, English, or Banglish)."
+
+            val contentsArray = JSONArray()
+            if (includeContext) {
+                conversationHistory.takeLast(10).forEach { (role, text) ->
+                    contentsArray.put(JSONObject().apply {
+                        put("role", role)
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().put("text", text))
+                        })
+                    })
+                }
+            }
+            contentsArray.put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().apply {
+                    put(JSONObject().put("text", userPrompt))
+                })
+            })
 
             val requestJson = JSONObject().apply {
                 put("system_instruction", JSONObject().apply {
@@ -49,14 +81,7 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
                         put(JSONObject().put("text", systemPrompt))
                     })
                 })
-                put("contents", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("parts", JSONArray().apply {
-                            put(JSONObject().put("text", userPrompt))
-                        })
-                    })
-                })
+                put("contents", contentsArray)
             }
 
             OutputStreamWriter(connection.outputStream, "UTF-8").use { writer ->
@@ -83,6 +108,10 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
                     ?.trim()
 
                 if (!reply.isNullOrEmpty()) {
+                    if (includeContext) {
+                        conversationHistory.add("user" to userPrompt)
+                        conversationHistory.add("model" to reply)
+                    }
                     Result.success(reply)
                 } else {
                     Result.failure(Exception("API Response Error: Received empty content from $selectedModel."))
@@ -101,7 +130,7 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
                 Result.failure(Exception(formattedError))
             }
         } catch (e: SocketTimeoutException) {
-            Result.failure(Exception("Network Timeout: Connection to Gemini server timed out. Please check your internet speed."))
+            Result.failure(Exception("Network Timeout: Connection to Gemini server timed out."))
         } catch (e: UnknownHostException) {
             Result.failure(Exception("Network Error: No internet connection or DNS lookup failed."))
         } catch (e: Exception) {
