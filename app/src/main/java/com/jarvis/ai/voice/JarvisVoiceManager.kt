@@ -14,336 +14,398 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
+import com.jarvis.ai.data.local.JarvisPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
-enum class VoiceEngineState {
-    IDLE,
-    LISTENING,
-    PROCESSING,
-    SPEAKING
-}
-
-class JarvisVoiceManager(private val context: Context) {
-
+class JarvisVoiceManager(
+    private val context: Context,
+    private val prefs: JarvisPreferences
+) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private var audioFocusRequest: AudioFocusRequest? = null
 
     private var speechRecognizer: SpeechRecognizer? = null
-    private var textToSpeech: TextToSpeech? = null
-    private var isTtsInitialized = false
-    private var isListeningActive = false
-    private var isContinuousLiveActive = false
-    private var isUserStopped = false
-    private var activeLanguageTag = "auto"
+    private var tts: TextToSpeech? = null
+    private var isTtsReady = false
 
-    private var onFinalSpeechCallback: ((String) -> Unit)? = null
+    private var isContinuousMode = false
+    private var isCurrentlyListening = false
+    private var isStreamsMutedForBeep = false
+    private var savedMusicVolume = -1
+    private var savedNotifVolume = -1
+    private var savedSystemVolume = -1
 
-    private val _voiceState = MutableStateFlow(VoiceEngineState.IDLE)
-    val voiceState: StateFlow<VoiceEngineState> = _voiceState.asStateFlow()
-
-    private val _isLiveSessionRunning = MutableStateFlow(false)
-    val isLiveSessionRunning: StateFlow<Boolean> = _isLiveSessionRunning.asStateFlow()
-
-    private val _audioLevel = MutableStateFlow(0f)
-    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+    private var onFinalSpeechResult: ((String) -> Unit)? = null
+    private var onListeningStateChanged: ((Boolean) -> Unit)? = null
+    private var onSpeakingStateChanged: ((Boolean) -> Unit)? = null
+    private var onVoiceError: ((String) -> Unit)? = null
 
     private val _partialTranscript = MutableStateFlow("")
     val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
-
-    private val _errorMessage = MutableStateFlow<String?>(null)
-    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
     init {
         initTextToSpeech()
     }
 
     private fun initTextToSpeech() {
-        textToSpeech = TextToSpeech(context.applicationContext) { status ->
+        tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                isTtsInitialized = true
-                textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                isTtsReady = true
+                configureGentlemanMaleVoice(Locale.UK)
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
-                        _voiceState.value = VoiceEngineState.SPEAKING
+                        mainHandler.post {
+                            onSpeakingStateChanged?.invoke(true)
+                        }
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        abandonAudioFocus()
-                        _voiceState.value = VoiceEngineState.IDLE
-                        if (isContinuousLiveActive && !isUserStopped) {
-                            scheduleNextListenTurn(delayMs = 500L)
+                        mainHandler.post {
+                            onSpeakingStateChanged?.invoke(false)
+                            if (isContinuousMode) {
+                                scheduleNextListen(320L)
+                            }
                         }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        abandonAudioFocus()
-                        _voiceState.value = VoiceEngineState.IDLE
-                        if (isContinuousLiveActive && !isUserStopped) {
-                            scheduleNextListenTurn(delayMs = 700L)
+                        mainHandler.post {
+                            onSpeakingStateChanged?.invoke(false)
+                            if (isContinuousMode) {
+                                scheduleNextListen(450L)
+                            }
                         }
                     }
                 })
-            } else {
-                isTtsInitialized = false
             }
         }
     }
 
-    fun setOnFinalSpeechListener(listener: (String) -> Unit) {
-        onFinalSpeechCallback = listener
-    }
+    private fun configureGentlemanMaleVoice(preferredLocale: Locale) {
+        val engine = tts ?: return
+        engine.language = preferredLocale
 
-    fun startLiveConversation(languageTag: String = "auto") {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            _errorMessage.value = "Speech recognition service unavailable."
-            _voiceState.value = VoiceEngineState.IDLE
-            _isLiveSessionRunning.value = false
-            return
-        }
-        activeLanguageTag = languageTag
-        isContinuousLiveActive = true
-        isUserStopped = false
-        _isLiveSessionRunning.value = true
-        _errorMessage.value = null
-        _partialTranscript.value = ""
-        beginSingleListenCycle(playStartTone = true)
-    }
-
-    private fun beginSingleListenCycle(playStartTone: Boolean) {
-        if (!isContinuousLiveActive || isUserStopped) return
-
-        mainHandler.post {
-            try {
-                if (!playStartTone) {
-                    muteSystemBeepTemporarily(true)
-                }
-
-                if (speechRecognizer == null) {
-                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext).apply {
-                        setRecognitionListener(createRecognitionListener())
-                    }
-                } else if (isListeningActive) {
-                    speechRecognizer?.cancel()
-                }
-
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
-                    if (activeLanguageTag != "auto") {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLanguageTag)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLanguageTag)
-                    } else {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-                    }
-                }
-
-                isListeningActive = true
-                _voiceState.value = VoiceEngineState.LISTENING
-                speechRecognizer?.startListening(intent)
-
-                if (!playStartTone) {
-                    mainHandler.postDelayed({ muteSystemBeepTemporarily(false) }, 350L)
-                }
-            } catch (e: Exception) {
-                muteSystemBeepTemporarily(false)
-                isListeningActive = false
-                _errorMessage.value = e.message ?: "Unable to access microphone."
-                _voiceState.value = VoiceEngineState.IDLE
-            }
-        }
-    }
-
-    private fun createRecognitionListener(): RecognitionListener {
-        return object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                _voiceState.value = VoiceEngineState.LISTENING
-                _errorMessage.value = null
-            }
-
-            override fun onBeginningOfSpeech() {
-                _voiceState.value = VoiceEngineState.LISTENING
-            }
-
-            override fun onRmsChanged(rmsdB: Float) {
-                _audioLevel.value = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-            }
-
-            override fun onBufferReceived(buffer: ByteArray?) = Unit
-
-            override fun onEndOfSpeech() {
-                _audioLevel.value = 0f
-                _voiceState.value = VoiceEngineState.PROCESSING
-            }
-
-            override fun onError(error: Int) {
-                muteSystemBeepTemporarily(false)
-                _audioLevel.value = 0f
-                isListeningActive = false
-                if (!isContinuousLiveActive || isUserStopped) {
-                    _voiceState.value = VoiceEngineState.IDLE
-                    return
-                }
-                if (error == SpeechRecognizer.ERROR_NO_MATCH ||
-                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
-                    error == SpeechRecognizer.ERROR_CLIENT
-                ) {
-                    _voiceState.value = VoiceEngineState.IDLE
-                    scheduleNextListenTurn(delayMs = 550L)
-                } else {
-                    _errorMessage.value = "Voice standby."
-                    _voiceState.value = VoiceEngineState.IDLE
-                    scheduleNextListenTurn(delayMs = 1200L)
-                }
-            }
-
-            override fun onResults(results: Bundle?) {
-                muteSystemBeepTemporarily(false)
-                _audioLevel.value = 0f
-                isListeningActive = false
-                val spokenText = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()?.trim().orEmpty()
-                if (spokenText.isEmpty()) {
-                    _voiceState.value = VoiceEngineState.IDLE
-                    if (isContinuousLiveActive && !isUserStopped) scheduleNextListenTurn(450L)
-                    return
-                }
-                _partialTranscript.value = ""
-                if (isStopCommand(spokenText)) {
-                    stopAllVoiceActivity(manualStop = true)
-                    return
-                }
-                _voiceState.value = VoiceEngineState.PROCESSING
-                onFinalSpeechCallback?.invoke(spokenText)
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()?.trim().orEmpty()
-                if (partial.isNotEmpty()) {
-                    _partialTranscript.value = partial
-                    if (isStopCommand(partial)) stopAllVoiceActivity(manualStop = true)
-                }
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) = Unit
-        }
-    }
-
-    fun speakResponse(text: String, speechRate: Float = 1.0f, pitch: Float = 1.0f) {
-        val cleanText = sanitizeForSpeech(text)
-        if (cleanText.isEmpty()) {
-            _voiceState.value = VoiceEngineState.IDLE
-            if (isContinuousLiveActive && !isUserStopped) scheduleNextListenTurn(400L)
-            return
-        }
-        stopListeningInternal()
-        isUserStopped = false
-        if (!isTtsInitialized || textToSpeech == null) {
-            _voiceState.value = VoiceEngineState.IDLE
-            if (isContinuousLiveActive && !isUserStopped) scheduleNextListenTurn(500L)
-            return
-        }
-        requestAudioFocus()
-        val hasBangla = cleanText.any { it in '\u0980'..'\u09FF' }
-        val locale = if (hasBangla) Locale("bn", "BD") else Locale.US
-        val res = textToSpeech?.setLanguage(locale)
-        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            textToSpeech?.setLanguage(Locale.ENGLISH)
-        }
-        textToSpeech?.setSpeechRate(speechRate.coerceIn(0.6f, 1.8f))
-        textToSpeech?.setPitch(pitch.coerceIn(0.6f, 1.5f))
-        _voiceState.value = VoiceEngineState.SPEAKING
-        textToSpeech?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "jarvis_${System.currentTimeMillis()}")
-    }
-
-    fun stopAllVoiceActivity(manualStop: Boolean = true) {
-        isUserStopped = manualStop
-        if (manualStop) {
-            isContinuousLiveActive = false
-            _isLiveSessionRunning.value = false
-        }
-        mainHandler.removeCallbacksAndMessages(null)
-        muteSystemBeepTemporarily(false)
-        stopListeningInternal()
-        try { textToSpeech?.stop() } catch (_: Exception) {}
-        abandonAudioFocus()
-        _audioLevel.value = 0f
-        _partialTranscript.value = ""
-        _errorMessage.value = null
-        _voiceState.value = VoiceEngineState.IDLE
-    }
-
-    private fun stopListeningInternal() {
-        isListeningActive = false
         try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.cancel()
-        } catch (_: Exception) {}
+            val voices = engine.voices ?: emptySet()
+            val available = voices.filter { v ->
+                v.locale.language.equals(preferredLocale.language, ignoreCase = true) &&
+                !v.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+            }
+
+            val knownMaleIds = listOf(
+                "en-gb-x-rjs", "en-gb-x-gbd", "en-gb-x-gbc",
+                "en-us-x-tpd", "en-us-x-iom", "en-us-x-iol",
+                "bn-bd-x-ban", "bn-in-x-bnm", "male"
+            )
+            val knownFemaleIds = listOf(
+                "en-gb-x-gba", "en-gb-x-gbb", "en-gb-x-fis",
+                "en-us-x-sfg", "en-us-x-tpf", "en-us-x-iob", "en-us-x-iog",
+                "bn-bd-x-baf", "bn-in-x-bnf", "female"
+            )
+
+            val gentlemanVoice: Voice? = available.maxByOrNull { v ->
+                var score = 0
+                val name = v.name.lowercase(Locale.ROOT)
+                val fullDesc = (v.name + " " + v.features.joinToString(" ")).lowercase(Locale.ROOT)
+
+                if (knownMaleIds.any { fullDesc.contains(it) }) score += 200
+                if (knownFemaleIds.any { fullDesc.contains(it) }) score -= 250
+                if (v.locale.country.equals("GB", ignoreCase = true)) score += 35
+                if (v.quality >= Voice.QUALITY_HIGH) score += 50
+                if (v.quality == Voice.QUALITY_VERY_HIGH) score += 80
+                if (name.contains("neural") || name.contains("wavenet") || name.contains("studio")) {
+                    score += 60
+                }
+                score
+            }
+
+            if (gentlemanVoice != null) {
+                engine.voice = gentlemanVoice
+            }
+        } catch (_: Exception) {
+        }
+
+        engine.setPitch(0.84f)
+        engine.setSpeechRate(0.93f)
     }
 
-    private fun scheduleNextListenTurn(delayMs: Long) {
+    fun setCallbacks(
+        onResult: (String) -> Unit,
+        onListening: (Boolean) -> Unit,
+        onSpeaking: (Boolean) -> Unit,
+        onError: (String) -> Unit = {}
+    ) {
+        this.onFinalSpeechResult = onResult
+        this.onListeningStateChanged = onListening
+        this.onSpeakingStateChanged = onSpeaking
+        this.onVoiceError = onError
+    }
+
+    fun startLiveConversation() {
+        isContinuousMode = true
+        stopSpeakingOnly()
+        scheduleNextListen(120L)
+    }
+
+    fun stopLiveConversation() {
+        isContinuousMode = false
         mainHandler.removeCallbacksAndMessages(null)
+        stopListeningInternal()
+        stopSpeakingOnly()
+        restoreSystemStreams()
+    }
+
+    fun speak(rawText: String) {
+        val cleanText = sanitizeTextForClearSpeech(rawText)
+        if (cleanText.isEmpty()) {
+            if (isContinuousMode) scheduleNextListen(250L)
+            return
+        }
+
+        stopListeningInternal()
+        restoreSystemStreams()
+        requestClearAudioFocus()
+
+        if (!isTtsReady || tts == null) {
+            if (isContinuousMode) scheduleNextListen(350L)
+            return
+        }
+
+        val hasBangla = cleanText.any { it in '\u0980'..'\u09FF' }
+        val targetLocale = if (hasBangla) Locale("bn", "BD") else Locale.UK
+        configureGentlemanMaleVoice(targetLocale)
+
+        val params = Bundle().apply {
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
+
+        val utteranceId = "jarvis_utt_${System.currentTimeMillis()}"
+        tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+    }
+
+    fun stopSpeakingOnly() {
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
+        onSpeakingStateChanged?.invoke(false)
+    }
+
+    private fun isSilenceCommand(spoken: String): Boolean {
+        val lower = spoken.lowercase(Locale.getDefault()).trim()
+        val stopPhrases = listOf(
+            "silent", "go silent", "be silent", "stop listening",
+            "mute", "quiet", "standby", "go to sleep",
+            "চুপ", "চুপ থাকো", "চুপ করো", "সাইলেন্ট", "শোনা বন্ধ করো", "থামো"
+        )
+        return stopPhrases.any { lower == it || lower.contains(it) }
+    }
+
+    private fun sanitizeTextForClearSpeech(text: String): String {
+        return text
+            .replace(Regex("[*#_`~>|\\[\\]()]"), " ")
+            .replace(Regex("https?://\\S+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun scheduleNextListen(delayMs: Long) {
+        mainHandler.removeCallbacksAndMessages(null)
+        if (!isContinuousMode) return
         mainHandler.postDelayed({
-            if (isContinuousLiveActive && !isUserStopped && _voiceState.value == VoiceEngineState.IDLE) {
-                beginSingleListenCycle(playStartTone = false)
+            if (isContinuousMode) {
+                beginSingleListenCycle()
             }
         }, delayMs)
     }
 
-    private fun muteSystemBeepTemporarily(mute: Boolean) {
+    private fun beginSingleListenCycle() {
+        if (!isContinuousMode) return
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            onVoiceError?.invoke("Speech recognition service unavailable on this device.")
+            isContinuousMode = false
+            return
+        }
+
+        stopListeningInternal()
+        muteSystemStreamsForBeep()
+
         try {
-            val dir = if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
-            audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, dir, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, dir, 0)
-        } catch (_: Exception) {}
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        isCurrentlyListening = true
+                        _partialTranscript.value = ""
+                        onListeningStateChanged?.invoke(true)
+                        mainHandler.postDelayed({ restoreSystemStreams() }, 550L)
+                    }
+
+                    override fun onBeginningOfSpeech() {}
+
+                    override fun onRmsChanged(rmsdB: Float) {}
+
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+
+                    override fun onEndOfSpeech() {
+                        isCurrentlyListening = false
+                        onListeningStateChanged?.invoke(false)
+                    }
+
+                    override fun onError(error: Int) {
+                        isCurrentlyListening = false
+                        onListeningStateChanged?.invoke(false)
+                        restoreSystemStreams()
+
+                        if (!isContinuousMode) return
+
+                        when (error) {
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                                isContinuousMode = false
+                                onVoiceError?.invoke("Microphone permission required, Sir.")
+                            }
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                                scheduleNextListen(500L)
+                            }
+                            else -> {
+                                scheduleNextListen(220L)
+                            }
+                        }
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        isCurrentlyListening = false
+                        onListeningStateChanged?.invoke(false)
+                        restoreSystemStreams()
+
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val spokenText = matches?.firstOrNull()?.trim().orEmpty()
+                        _partialTranscript.value = ""
+
+                        if (spokenText.isNotEmpty()) {
+                            if (isSilenceCommand(spokenText)) {
+                                stopLiveConversation()
+                                return
+                            }
+                            onFinalSpeechResult?.invoke(spokenText)
+                        } else if (isContinuousMode) {
+                            scheduleNextListen(200L)
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            .orEmpty()
+                        _partialTranscript.value = partial
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+
+            val langPref = prefs.getVoiceLanguage()
+            val recognitionLang = when (langPref) {
+                "bn" -> "bn-BD"
+                "en" -> "en-GB"
+                else -> Locale.getDefault().toLanguageTag()
+            }
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, recognitionLang)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            }
+
+            speechRecognizer?.startListening(intent)
+        } catch (_: Exception) {
+            restoreSystemStreams()
+            if (isContinuousMode) {
+                scheduleNextListen(400L)
+            }
+        }
     }
 
-    private fun isStopCommand(input: String): Boolean {
-        val n = input.lowercase(Locale.ROOT).trim()
-        return listOf("stop jarvis", "jarvis stop", "stop listening", "cancel", "থামো", "জারভিস থামো", "বন্ধ করো", "চুপ করো")
-            .any { n == it || n.contains(it) }
+    private fun stopListeningInternal() {
+        isCurrentlyListening = false
+        try {
+            speechRecognizer?.stopListening()
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        speechRecognizer = null
+        onListeningStateChanged?.invoke(false)
     }
 
-    private fun sanitizeForSpeech(raw: String): String {
-        return raw.replace(Regex("[*#_`~>]"), " ").replace(Regex("https?://\\S+"), "link").replace(Regex("\\s+"), " ").trim()
+    private fun muteSystemStreamsForBeep() {
+        if (isStreamsMutedForBeep) return
+        try {
+            savedMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            savedNotifVolume = audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
+            savedSystemVolume = audioManager.getStreamVolume(AudioManager.STREAM_SYSTEM)
+
+            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+            audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+            audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+            isStreamsMutedForBeep = true
+        } catch (_: Exception) {
+        }
     }
 
-    private fun requestAudioFocus() {
+    private fun restoreSystemStreams() {
+        if (!isStreamsMutedForBeep) return
+        try {
+            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
+            audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
+
+            if (savedMusicVolume > 0) {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
+            }
+            if (savedNotifVolume > 0) {
+                audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotifVolume, 0)
+            }
+            if (savedSystemVolume > 0) {
+                audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSystemVolume, 0)
+            }
+        } catch (_: Exception) {
+        }
+        isStreamsMutedForBeep = false
+    }
+
+    private fun requestClearAudioFocus() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attrs).setOnAudioFocusChangeListener {}.build()
-                audioFocusRequest = req
-                audioManager.requestAudioFocus(req)
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .build()
+                audioManager.requestAudioFocus(focusRequest)
             }
-        } catch (_: Exception) {}
-    }
-
-    private fun abandonAudioFocus() {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.abandonAudioFocus(null)
-            }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     fun release() {
-        stopAllVoiceActivity(manualStop = true)
-        try { speechRecognizer?.destroy(); speechRecognizer = null } catch (_: Exception) {}
-        try { textToSpeech?.shutdown(); textToSpeech = null } catch (_: Exception) {}
-        isTtsInitialized = false
+        stopLiveConversation()
+        try {
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        tts = null
     }
 }
