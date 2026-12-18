@@ -11,7 +11,10 @@ android {
 
     defaultConfig {
         applicationId = "com.jarvis.ai"
-        minSdk = 26
+        minSdk = 24
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+        }
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0-phase1"
