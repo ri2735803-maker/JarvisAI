@@ -184,8 +184,7 @@ class JarvisVoiceManager(
         _errorMessage.value = null
         _isLiveSessionRunning.value = true
         stopSpeakingOnly()
-        playSingleSessionStartTone()
-        scheduleNextListen(120L)
+        beginSingleListenCycle()
     }
 
     fun stopAllVoiceActivity(manualStop: Boolean = true) {
@@ -335,9 +334,9 @@ requestClearAudioFocus()
                         val rms = kotlin.math.sqrt(sum / read)
                         val norm = ((rms - 120.0) / 1800.0).toFloat().coerceIn(0f, 1f)
                         _audioLevel.value = norm
-                        if (rms > 380.0) {
+                        if (rms > 320.0) {
                             speechFrames++
-                            if (speechFrames >= 2) {
+                            if (speechFrames >= 1) {
                                 isVadMonitoring = false
                                 mainHandler.post {
                                     if (_isLiveSessionRunning.value) beginSingleListenCycle()

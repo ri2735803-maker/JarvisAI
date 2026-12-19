@@ -80,7 +80,6 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
         if (saved.isNotBlank()) ordered.add(saved)
         ordered.add("gemini-2.5-flash")
         ordered.add("gemini-2.5-flash-lite")
-        ordered.add("gemini-2.0-flash")
         return ordered.toList()
     }
 
