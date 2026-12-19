@@ -98,6 +98,34 @@ fun JarvisDashboardScreen(
     var currentSystemMode by remember { mutableStateOf("NORMAL") }
     var typedQuery by remember { mutableStateOf("") }
 
+    LaunchedEffect(voiceManager) {
+        voiceManager.onAudioCaptured = { wavBytes ->
+            if (!isThinking) {
+                scope.launch {
+                    isThinking = true
+                    statusSubtitle = "PROCESSING VOICE..."
+                    val result = brainRepository.askJarvisAudio(wavBytes)
+                    isThinking = false
+                    result.onSuccess { reply ->
+                        if (reply.contains("__STOP_VOICE__")) {
+                            voiceManager.stopAllVoiceActivity(manualStop = true)
+                            stopVoiceService(context)
+                            statusSubtitle = "VOICE MUTED — TAP CORE TO RESUME"
+                        } else {
+                            statusSubtitle = "SPEAKING — SPEAK ANYTIME TO INTERRUPT"
+                            voiceManager.speakResponse(reply)
+                        }
+                    }.onFailure { err ->
+                        statusSubtitle = err.message ?: "AUDIO ERROR"
+                        if (voiceManager.isLiveSessionRunning.value) {
+                            voiceManager.startLiveVoiceSession()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun submitPromptToJarvis(promptText: String) {
         val clean = promptText.trim()
         if (clean.isEmpty()) return

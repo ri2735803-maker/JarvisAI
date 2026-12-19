@@ -1,6 +1,7 @@
 package com.jarvis.ai.data.remote
 
 import android.net.Uri
+import android.util.Base64
 import com.jarvis.ai.data.local.JarvisPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,7 +80,6 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
         val saved = prefs.getModelName().trim()
         if (saved.isNotBlank()) ordered.add(saved)
         ordered.add("gemini-2.5-flash")
-        ordered.add("gemini-2.5-flash-lite")
         return ordered.toList()
     }
 
@@ -175,6 +175,100 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
             Result.failure(Exception("Network Error: No internet connection, Sir."))
         } catch (e: Exception) {
             Result.failure(Exception("Connection interrupted: ${e.localizedMessage ?: "Error"}"))
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+
+    suspend fun askJarvisAudio(
+        wavBytes: ByteArray
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = prefs.getApiKey().trim()
+        if (apiKey.isEmpty()) {
+            return@withContext Result.success("জি Sir, আমি শুনছি। পূর্ণ উত্তরের জন্য API Configuration-এ আপনার Gemini API Key যুক্ত করুন।")
+        }
+        val base64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+        val candidateModels = resolveFastCandidateModels()
+        var lastError = "Unable to reach Gemini audio service."
+        for (modelId in candidateModels) {
+            val attempt = callGenerateAudioContent(apiKey, modelId, base64Audio)
+            if (attempt.isSuccess) {
+                cachedWorkingModel = modelId
+                val replyText = attempt.getOrThrow()
+                recordTurn("[Voice Audio]", replyText)
+                return@withContext Result.success(replyText)
+            } else {
+                lastError = attempt.exceptionOrNull()?.message ?: "Error"
+            }
+        }
+        return@withContext Result.failure(Exception(lastError))
+    }
+
+    private fun callGenerateAudioContent(
+        apiKey: String,
+        modelId: String,
+        base64Audio: String
+    ): Result<String> {
+        var connection: HttpURLConnection? = null
+        return try {
+            val uri = Uri.Builder()
+                .scheme("https")
+                .authority("https://googleapis.com")
+                .appendPath("v1beta")
+                .appendPath("models")
+                .appendPath("$modelId:generateContent")
+                .appendQueryParameter("key", apiKey)
+                .build()
+            connection = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 12000
+                readTimeout = 20000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            }
+            val sysInst = JSONObject().put(
+                "parts",
+                JSONArray().put(
+                    JSONObject().put(
+                        "text",
+                        "You are JARVIS, an intelligent personal AI assistant developed by MD Siyam Taj. Listen to the user's voice audio carefully. If the user speaks Bangla or Banglish, ALWAYS reply in natural, pure Bengali script (বাংলা লিপি) so Text-to-Speech pronounces it clearly. If the user says stop, silent, mute, or চুপ, reply strictly with: __STOP_VOICE__"
+                    )
+                )
+            )
+            val userParts = JSONArray()
+                .put(JSONObject().put("text", "Respond concisely and naturally to this voice command."))
+                .put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject()
+                            .put("mime_type", "audio/wav")
+                            .put("data", base64Audio)
+                    )
+                )
+            val body = JSONObject()
+                .put("system_instruction", sysInst)
+                .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", userParts)))
+                .put("generationConfig", JSONObject().put("temperature", 0.65).put("maxOutputTokens", 512))
+            OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code in 200..299) {
+                val candidates = JSONObject(raw).optJSONArray("candidates")
+                val text = candidates?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text", "")
+                    ?.trim()
+                    .orEmpty()
+                if (text.isNotEmpty()) Result.success(text) else Result.failure(Exception("Empty audio reply"))
+            } else {
+                Result.failure(Exception("HTTP $code"))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Network error"))
         } finally {
             connection?.disconnect()
         }

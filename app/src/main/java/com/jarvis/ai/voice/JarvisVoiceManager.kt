@@ -23,6 +23,7 @@ import com.jarvis.ai.data.local.JarvisPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 
 enum class VoiceEngineState {
@@ -53,6 +54,7 @@ class JarvisVoiceManager(
     private var savedSystemVolume = -1
 
     private var onFinalSpeechResult: ((String) -> Unit)? = null
+    var onAudioCaptured: ((ByteArray) -> Unit)? = null
     private var onSpeakCompletedCallback: (() -> Unit)? = null
 
     private val _voiceState = MutableStateFlow(VoiceEngineState.IDLE)
@@ -83,6 +85,9 @@ class JarvisVoiceManager(
                     override fun onStart(utteranceId: String?) {
                         mainHandler.post {
                             _voiceState.value = VoiceEngineState.SPEAKING
+                            if (_isLiveSessionRunning.value) {
+                                startSilentVoiceMonitor(bargeInMode = true)
+                            }
                         }
                     }
 
@@ -184,7 +189,8 @@ class JarvisVoiceManager(
         _errorMessage.value = null
         _isLiveSessionRunning.value = true
         stopSpeakingOnly()
-        beginSingleListenCycle()
+        playSingleSessionStartTone()
+        scheduleNextListen(120L)
     }
 
     fun stopAllVoiceActivity(manualStop: Boolean = true) {
@@ -293,14 +299,18 @@ requestClearAudioFocus()
         vadThread = null
     }
 
-    private fun startSilentVoiceMonitor() {
-        if (!_isLiveSessionRunning.value || isVadMonitoring) return
+    private fun startSilentVoiceMonitor(bargeInMode: Boolean = false) {
+        if (!_isLiveSessionRunning.value) return
+        stopSilentVoiceMonitor()
         stopListeningInternal()
-        _partialTranscript.value = ""
-        _voiceState.value = VoiceEngineState.LISTENING
+        if (!bargeInMode) {
+            _partialTranscript.value = ""
+            _voiceState.value = VoiceEngineState.LISTENING
+        }
         isVadMonitoring = true
         vadThread = Thread {
             var recorder: AudioRecord? = null
+            val pcmOut = ByteArrayOutputStream()
             try {
                 val sampleRate = 16000
                 val minBuf = AudioRecord.getMinBufferSize(
@@ -308,57 +318,111 @@ requestClearAudioFocus()
                 )
                 if (minBuf <= 0) {
                     isVadMonitoring = false
-                    mainHandler.post { if (_isLiveSessionRunning.value) beginSingleListenCycle() }
                     return@Thread
                 }
                 recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2
                 )
                 if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                     isVadMonitoring = false
-                    mainHandler.post { if (_isLiveSessionRunning.value) beginSingleListenCycle() }
                     return@Thread
                 }
                 recorder.startRecording()
-                val buf = ShortArray(minBuf / 2)
+                val shortBuf = ShortArray(minBuf / 2)
+                val byteBuf = ByteArray(shortBuf.size * 2)
+                var isRecordingSpeech = false
                 var speechFrames = 0
+                var silenceFrames = 0
+                val triggerRms = if (bargeInMode) 1350.0 else 360.0
+                val triggerFramesNeeded = if (bargeInMode) 3 else 2
+
                 while (isVadMonitoring && _isLiveSessionRunning.value) {
-                    val read = recorder.read(buf, 0, buf.size)
+                    val read = recorder.read(shortBuf, 0, shortBuf.size)
                     if (read > 0) {
                         var sum = 0.0
                         for (i in 0 until read) {
-                            val v = buf[i].toDouble()
+                            val sample = shortBuf[i]
+                            val v = sample.toDouble()
                             sum += v * v
+                            byteBuf[i * 2] = (sample.toInt() and 0xFF).toByte()
+                            byteBuf[i * 2 + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
                         }
                         val rms = kotlin.math.sqrt(sum / read)
-                        val norm = ((rms - 120.0) / 1800.0).toFloat().coerceIn(0f, 1f)
-                        _audioLevel.value = norm
-                        if (rms > 320.0) {
-                            speechFrames++
-                            if (speechFrames >= 1) {
-                                isVadMonitoring = false
-                                mainHandler.post {
-                                    if (_isLiveSessionRunning.value) beginSingleListenCycle()
+                        if (!bargeInMode || isRecordingSpeech) {
+                            _audioLevel.value = ((rms - 120.0) / 1800.0).toFloat().coerceIn(0f, 1f)
+                        }
+                        if (!isRecordingSpeech) {
+                            if (rms > triggerRms) {
+                                speechFrames++
+                                pcmOut.write(byteBuf, 0, read * 2)
+                                if (speechFrames >= triggerFramesNeeded) {
+                                    isRecordingSpeech = true
+                                    silenceFrames = 0
+                                    if (bargeInMode) {
+                                        mainHandler.post {
+                                            stopSpeakingOnly()
+                                            _voiceState.value = VoiceEngineState.LISTENING
+                                        }
+                                    }
                                 }
-                                break
+                            } else {
+                                speechFrames = 0
+                                pcmOut.reset()
                             }
                         } else {
-                            speechFrames = 0
+                            pcmOut.write(byteBuf, 0, read * 2)
+                            if (rms < 280.0) {
+                                silenceFrames++
+                                if (silenceFrames >= 16 || pcmOut.size() > sampleRate * 2 * 15) {
+                                    isVadMonitoring = false
+                                    val wavData = pcmToWav(pcmOut.toByteArray(), sampleRate, 1, 16)
+                                    mainHandler.post {
+                                        _audioLevel.value = 0f
+                                        if (_isLiveSessionRunning.value) {
+                                            _voiceState.value = VoiceEngineState.PROCESSING
+                                            onAudioCaptured?.invoke(wavData)
+                                        }
+                                    }
+                                    break
+                                }
+                            } else {
+                                silenceFrames = 0
+                            }
                         }
                     }
                 }
             } catch (_: Exception) {
-                if (isVadMonitoring && _isLiveSessionRunning.value) {
-                    isVadMonitoring = false
-                    mainHandler.post { if (_isLiveSessionRunning.value) beginSingleListenCycle() }
-                }
             } finally {
                 isVadMonitoring = false
                 try { recorder?.stop() } catch (_: Exception) {}
                 try { recorder?.release() } catch (_: Exception) {}
             }
         }.apply { isDaemon = true; start() }
+    }
+
+    private fun pcmToWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
+        val totalDataLen = pcm.size + 36
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val header = ByteArray(44)
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        header[4] = (totalDataLen and 0xff).toByte(); header[5] = ((totalDataLen shr 8) and 0xff).toByte()
+        header[6] = ((totalDataLen shr 16) and 0xff).toByte(); header[7] = ((totalDataLen shr 24) and 0xff).toByte()
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0
+        header[20] = 1; header[21] = 0
+        header[22] = channels.toByte(); header[23] = 0
+        header[24] = (sampleRate and 0xff).toByte(); header[25] = ((sampleRate shr 8) and 0xff).toByte()
+        header[26] = ((sampleRate shr 16) and 0xff).toByte(); header[27] = ((sampleRate shr 24) and 0xff).toByte()
+        header[28] = (byteRate and 0xff).toByte(); header[29] = ((byteRate shr 8) and 0xff).toByte()
+        header[30] = ((byteRate shr 16) and 0xff).toByte(); header[31] = ((byteRate shr 24) and 0xff).toByte()
+        header[32] = (channels * bitsPerSample / 8).toByte(); header[33] = 0
+        header[34] = bitsPerSample.toByte(); header[35] = 0
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        header[40] = (pcm.size and 0xff).toByte(); header[41] = ((pcm.size shr 8) and 0xff).toByte()
+        header[42] = ((pcm.size shr 16) and 0xff).toByte(); header[43] = ((pcm.size shr 24) and 0xff).toByte()
+        return header + pcm
     }
 
     private fun beginSingleListenCycle() {
