@@ -5,6 +5,10 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -36,6 +40,9 @@ class JarvisVoiceManager(
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private var vadThread: Thread? = null
+    @Volatile private var isVadMonitoring = false
+    private var hasPlayedSessionStartBeep = false
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
 
@@ -177,11 +184,13 @@ class JarvisVoiceManager(
         _errorMessage.value = null
         _isLiveSessionRunning.value = true
         stopSpeakingOnly()
-        scheduleNextListen(80L)
+        playSingleSessionStartTone()
+        scheduleNextListen(120L)
     }
 
     fun stopAllVoiceActivity(manualStop: Boolean = true) {
         _isLiveSessionRunning.value = false
+        stopSilentVoiceMonitor()
         onSpeakCompletedCallback = null
         mainHandler.removeCallbacksAndMessages(null)
         stopListeningInternal()
@@ -261,14 +270,96 @@ requestClearAudioFocus()
             .trim()
     }
 
+    private fun playSingleSessionStartTone() {
+        try {
+            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 65)
+            tg.startTone(ToneGenerator.TONE_PROP_ACK, 120)
+            mainHandler.postDelayed({ try { tg.release() } catch (_: Exception) {} }, 250L)
+        } catch (_: Exception) {}
+    }
+
     private fun scheduleNextListen(delayMs: Long) {
         mainHandler.removeCallbacksAndMessages(null)
         if (!_isLiveSessionRunning.value) return
         mainHandler.postDelayed({
             if (_isLiveSessionRunning.value) {
-                beginSingleListenCycle()
+                startSilentVoiceMonitor()
             }
         }, delayMs)
+    }
+
+    private fun stopSilentVoiceMonitor() {
+        isVadMonitoring = false
+        try { vadThread?.interrupt() } catch (_: Exception) {}
+        vadThread = null
+    }
+
+    private fun startSilentVoiceMonitor() {
+        if (!_isLiveSessionRunning.value || isVadMonitoring) return
+        stopListeningInternal()
+        _partialTranscript.value = ""
+        _voiceState.value = VoiceEngineState.LISTENING
+        isVadMonitoring = true
+        vadThread = Thread {
+            var recorder: AudioRecord? = null
+            try {
+                val sampleRate = 16000
+                val minBuf = AudioRecord.getMinBufferSize(
+                    sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBuf <= 0) {
+                    isVadMonitoring = false
+                    mainHandler.post { if (_isLiveSessionRunning.value) beginSingleListenCycle() }
+                    return@Thread
+                }
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2
+                )
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    isVadMonitoring = false
+                    mainHandler.post { if (_isLiveSessionRunning.value) beginSingleListenCycle() }
+                    return@Thread
+                }
+                recorder.startRecording()
+                val buf = ShortArray(minBuf / 2)
+                var speechFrames = 0
+                while (isVadMonitoring && _isLiveSessionRunning.value) {
+                    val read = recorder.read(buf, 0, buf.size)
+                    if (read > 0) {
+                        var sum = 0.0
+                        for (i in 0 until read) {
+                            val v = buf[i].toDouble()
+                            sum += v * v
+                        }
+                        val rms = kotlin.math.sqrt(sum / read)
+                        val norm = ((rms - 120.0) / 1800.0).toFloat().coerceIn(0f, 1f)
+                        _audioLevel.value = norm
+                        if (rms > 380.0) {
+                            speechFrames++
+                            if (speechFrames >= 2) {
+                                isVadMonitoring = false
+                                mainHandler.post {
+                                    if (_isLiveSessionRunning.value) beginSingleListenCycle()
+                                }
+                                break
+                            }
+                        } else {
+                            speechFrames = 0
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                if (isVadMonitoring && _isLiveSessionRunning.value) {
+                    isVadMonitoring = false
+                    mainHandler.post { if (_isLiveSessionRunning.value) beginSingleListenCycle() }
+                }
+            } finally {
+                isVadMonitoring = false
+                try { recorder?.stop() } catch (_: Exception) {}
+                try { recorder?.release() } catch (_: Exception) {}
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     private fun beginSingleListenCycle() {
