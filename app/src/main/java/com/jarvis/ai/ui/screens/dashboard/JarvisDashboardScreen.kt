@@ -118,7 +118,7 @@ fun JarvisDashboardScreen(
                     }.onFailure { err ->
                         statusSubtitle = err.message ?: "AUDIO ERROR"
                         if (voiceManager.isLiveSessionRunning.value) {
-                            voiceManager.startLiveVoiceSession()
+                            voiceManager.startLiveConversation()
                         }
                     }
                 }
