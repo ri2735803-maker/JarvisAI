@@ -425,7 +425,7 @@ requestClearAudioFocus()
         return header + pcm
     }
 
-    private fun beginSingleListenCycle() {
+    private fun startSilentVoiceMonitor(bargeInMode = false) {
         if (!_isLiveSessionRunning.value) return
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             _errorMessage.value = "Speech recognition unavailable on this device."
