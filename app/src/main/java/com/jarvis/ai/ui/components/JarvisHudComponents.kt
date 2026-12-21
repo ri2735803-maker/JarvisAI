@@ -22,6 +22,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -242,12 +246,34 @@ fun JarvisCoreOrb(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "J.A.R.V.I.S.",
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 3.sp
-            )
+                    text = "JARVIS",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 3.5.sp,
+                    style = TextStyle(
+                        shadow = Shadow(
+                            color = stateColor.copy(alpha = 0.75f),
+                            offset = Offset(0f, 0f),
+                            blurRadius = 14f
+                        )
+                    )
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .width(38.dp)
+                        .height(1.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    stateColor.copy(alpha = 0.8f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = if (coreState == JarvisCoreState.IDLE) "TAP TO SPEAK" else coreState.name,
