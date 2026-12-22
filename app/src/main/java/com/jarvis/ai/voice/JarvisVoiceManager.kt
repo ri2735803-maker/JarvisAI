@@ -296,52 +296,41 @@ requestClearAudioFocus()
     }
 
     private fun startSilentVoiceMonitor(bargeInMode: Boolean = false) {
-        if (!_isLiveSessionRunning.value) return
-        stopSilentVoiceMonitor()
-        stopListeningInternal()
-        if (!bargeInMode) {
-            _partialTranscript.value = ""
-            _voiceState.value = VoiceEngineState.LISTENING
-        }
+        if (isVadMonitoring || !_isLiveSessionRunning.value) return
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+
         isVadMonitoring = true
-        vadThread = Thread {
+        vadThread = thread(start = false) {
             var recorder: AudioRecord? = null
-            val pcmOut = ByteArrayOutputStream()
+            var aec: AcousticEchoCanceler? = null
+            var ns: NoiseSuppressor? = null
             try {
                 val sampleRate = 16000
-                val minBuf = AudioRecord.getMinBufferSize(
-                    sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
-                )
-                if (minBuf <= 0) {
-                    isVadMonitoring = false
-                    return@Thread
-                }
-            recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                isVadMonitoring = false
-                return@Thread
-            }
-            val aec = try {
-                if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
-                    android.media.audiofx.AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
-                } else null
-            } catch (_: Exception) { null }
-            val ns = try {
-                if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
-                    android.media.audiofx.NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
-                } else null
-            } catch (_: Exception) { null }
+                val channelConfig = AudioFormat.CHANNEL_IN_MONO
+                val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+                val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat).coerceAtLeast(3200)
+                val source = if (bargeInMode) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
 
-            try {
+                recorder = AudioRecord(source, sampleRate, channelConfig, audioFormat, minBuf * 2)
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) return@thread
+
+                val sessionId = recorder.audioSessionId
+                try {
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        aec = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+                    }
+                } catch (_: Exception) {}
+                try {
+                    if (NoiseSuppressor.isAvailable()) {
+                        ns = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+                    }
+                } catch (_: Exception) {}
+
                 recorder.startRecording()
                 val shortBuf = ShortArray(minBuf / 2)
                 val preBuffer = java.util.ArrayDeque<ByteArray>()
+                val pcmOut = java.io.ByteArrayOutputStream()
+
                 var isRecordingSpeech = false
                 var speechFrames = 0
                 var silenceFrames = 0
@@ -362,38 +351,31 @@ requestClearAudioFocus()
                             frameBytes[i * 2 + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
                         }
                         val rms = kotlin.math.sqrt(sum / read)
+                        val normalizedLevel = ((rms - ambientFloor) / 2200.0).toFloat().coerceIn(0f, 1f)
+                        mainHandler.post { _audioLevel.value = normalizedLevel }
 
-                        if (!isRecordingSpeech && ambientCount < 6) {
-                            ambientSum += rms
-                            ambientCount++
-                            ambientFloor = (ambientSum / ambientCount).coerceIn(110.0, 420.0)
-                        }
-
-                        val startThreshold = if (bargeInMode) {
-                            maxOf(1650.0, ambientFloor * 4.2)
-                        } else {
-                            maxOf(340.0, ambientFloor * 2.15)
-                        }
-                        val stopThreshold = maxOf(250.0, ambientFloor * 1.45)
-                        val framesNeeded = if (bargeInMode) 4 else 2
-
-                        if (!bargeInMode || isRecordingSpeech) {
-                            _audioLevel.value = ((rms - ambientFloor) / 1800.0).toFloat().coerceIn(0f, 1f)
-                        }
+                        val startThreshold = if (bargeInMode) (ambientFloor * 2.8).coerceAtLeast(650.0) else (ambientFloor * 2.1).coerceAtLeast(360.0)
+                        val stopThreshold = (ambientFloor * 1.45).coerceAtLeast(240.0)
 
                         if (!isRecordingSpeech) {
-                            while (preBuffer.size >= 6) preBuffer.removeFirst()
+                            if (rms < startThreshold) {
+                                ambientSum += rms
+                                ambientCount++
+                                if (ambientCount >= 8) {
+                                    ambientFloor = (ambientFloor * 0.85) + ((ambientSum / ambientCount) * 0.15)
+                                    ambientSum = 0.0
+                                    ambientCount = 0
+                                }
+                            }
                             preBuffer.addLast(frameBytes)
+                            while (preBuffer.size > 6) preBuffer.removeFirst()
 
-                            if (rms > startThreshold) {
+                            if (rms >= startThreshold) {
                                 speechFrames++
-                                if (speechFrames >= framesNeeded) {
+                                if (speechFrames >= 2) {
                                     isRecordingSpeech = true
                                     silenceFrames = 0
-                                    pcmOut.reset()
-                                    for (chunk in preBuffer) {
-                                        pcmOut.write(chunk)
-                                    }
+                                    for (chunk in preBuffer) pcmOut.write(chunk)
                                     preBuffer.clear()
                                     if (bargeInMode) {
                                         mainHandler.post {
@@ -418,7 +400,6 @@ requestClearAudioFocus()
                                             _voiceState.value = VoiceEngineState.PROCESSING
                                         }
                                         onAudioCaptured?.invoke(wavData)
-                                        }
                                     }
                                     break
                                 }
@@ -427,18 +408,16 @@ requestClearAudioFocus()
                             }
                         }
                     }
+                }
+            } catch (_: Exception) {
             } finally {
                 try { aec?.release() } catch (_: Exception) {}
                 try { ns?.release() } catch (_: Exception) {}
-            }
-            } catch (_: Exception) {
-            } finally {
                 isVadMonitoring = false
                 try { recorder?.stop() } catch (_: Exception) {}
                 try { recorder?.release() } catch (_: Exception) {}
             }
         }.apply { isDaemon = true; start() }
-
     }
 
     private fun pcmToWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
@@ -465,39 +444,26 @@ requestClearAudioFocus()
         return header + pcm
     }
 
-    private fun stopListeningInternal() {
-        try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {
-        }
-        speechRecognizer = null
-    }
-
     private fun requestClearAudioFocus() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
-                audioManager.requestAudioFocus(focusRequest)
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs)
+                    .build()
+                audioManager.requestAudioFocus(req)
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
     fun release() {
-        stopAllVoiceActivity(manualStop = true)
+        stopAllVoiceActivity()
         try {
+            tts?.stop()
             tts?.shutdown()
-        } catch (_: Exception) {
-        }
-        tts = null
+        } catch (_: Exception) {}
     }
 }
