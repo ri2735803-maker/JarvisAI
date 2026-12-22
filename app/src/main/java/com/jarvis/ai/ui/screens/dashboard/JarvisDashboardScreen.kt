@@ -116,7 +116,9 @@ fun JarvisDashboardScreen(
                             voiceManager.speakResponse(reply)
                         }
                     }.onFailure { err ->
-                        statusSubtitle = err.message ?: "AUDIO ERROR"
+                        val errMsg = err.message ?: "Audio connection error"
+                            statusSubtitle = errMsg
+                            voiceManager.speakResponse("দুঃখিত স্যার, এই মুহূর্তে উত্তর দিতে পারছি না: $errMsg")
                         if (voiceManager.isLiveSessionRunning.value) {
                             voiceManager.startLiveConversation()
                         }
