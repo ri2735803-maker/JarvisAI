@@ -490,7 +490,6 @@ requestClearAudioFocus()
             }
         } catch (_: Exception) {
         }
-    }
 
     fun release() {
         stopAllVoiceActivity(manualStop = true)
