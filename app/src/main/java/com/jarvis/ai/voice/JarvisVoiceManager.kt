@@ -8,7 +8,6 @@ import android.media.AudioManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -277,8 +276,6 @@ requestClearAudioFocus()
 
     private fun playSingleSessionStartTone() {
         try {
-            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 65)
-            tg.startTone(ToneGenerator.TONE_PROP_ACK, 120)
             mainHandler.postDelayed({ try { tg.release() } catch (_: Exception) {} }, 250L)
         } catch (_: Exception) {}
     }
