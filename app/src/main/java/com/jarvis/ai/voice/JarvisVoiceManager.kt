@@ -317,7 +317,7 @@ requestClearAudioFocus()
                     return@Thread
                 }
                 recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2
                 )
                 if (recorder.state != AudioRecord.STATE_INITIALIZED) {
@@ -330,8 +330,8 @@ requestClearAudioFocus()
                 var isRecordingSpeech = false
                 var speechFrames = 0
                 var silenceFrames = 0
-                val triggerRms = if (bargeInMode) 1350.0 else 360.0
-                val triggerFramesNeeded = if (bargeInMode) 3 else 2
+                val triggerRms = if (bargeInMode) 850.0 else 190.0
+                val triggerFramesNeeded = if (bargeInMode) 2 else 1
 
                 while (isVadMonitoring && _isLiveSessionRunning.value) {
                     val read = recorder.read(shortBuf, 0, shortBuf.size)

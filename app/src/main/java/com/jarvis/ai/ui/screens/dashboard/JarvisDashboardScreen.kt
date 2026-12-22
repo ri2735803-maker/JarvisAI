@@ -112,9 +112,11 @@ fun JarvisDashboardScreen(
                             stopVoiceService(context)
                             statusSubtitle = "VOICE MUTED - TAP CORE TO RESUME"
                         } else if (reply.isNotBlank()) {
-                            statusSubtitle = reply.take(90)
+                            val showOnScreen = reply.contains("[SHOW_SCREEN]")
+                            val cleanReply = reply.replace("[SHOW_SCREEN]", "").trim()
+                            statusSubtitle = if (showOnScreen) cleanReply.take(160) else "SPEAKING - SPEAK ANYTIME TO INTERRUPT" 
                             voiceManager.speakResponse(
-                                text = reply,
+                                text = reply.replace("[SHOW_SCREEN]", "").trim(),
                                 speechRate = preferences.getVoiceSpeed(),
                                 pitch = preferences.getVoicePitch()
                             )
@@ -149,7 +151,7 @@ fun JarvisDashboardScreen(
             isThinking = false
             result.onSuccess { reply ->
                 voiceManager.speakResponse(
-                    text = reply,
+                    text = reply.replace("[SHOW_SCREEN]", "").trim(),
                     speechRate = preferences.getVoiceSpeed(),
                     pitch = preferences.getVoicePitch()
                 )
