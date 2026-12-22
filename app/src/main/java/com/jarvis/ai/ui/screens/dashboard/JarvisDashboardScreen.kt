@@ -103,25 +103,35 @@ fun JarvisDashboardScreen(
             if (!isThinking) {
                 scope.launch {
                     isThinking = true
-                    statusSubtitle = "PROCESSING VOICE..."
+                    statusSubtitle = "THINKING..."
                     val result = brainRepository.askJarvisAudio(wavBytes)
                     isThinking = false
                     result.onSuccess { reply ->
                         if (reply.contains("__STOP_VOICE__")) {
                             voiceManager.stopAllVoiceActivity(manualStop = true)
                             stopVoiceService(context)
-                            statusSubtitle = "VOICE MUTED — TAP CORE TO RESUME"
+                            statusSubtitle = "VOICE MUTED - TAP CORE TO RESUME"
+                        } else if (reply.isNotBlank()) {
+                            statusSubtitle = reply.take(90)
+                            voiceManager.speakResponse(
+                                text = reply,
+                                speechRate = preferences.getVoiceSpeed(),
+                                pitch = preferences.getVoicePitch()
+                            )
                         } else {
-                            statusSubtitle = "SPEAKING — SPEAK ANYTIME TO INTERRUPT"
-                            voiceManager.speakResponse(reply)
+                            statusSubtitle = "EMPTY AUDIO REPLY"
+                            if (voiceManager.isLiveSessionRunning.value) {
+                                voiceManager.startLiveConversation()
+                            }
                         }
                     }.onFailure { err ->
                         val errMsg = err.message ?: "Audio connection error"
-                            statusSubtitle = errMsg
-                            voiceManager.speakResponse("দুঃখিত স্যার, এই মুহূর্তে উত্তর দিতে পারছি না: $errMsg")
-                        if (voiceManager.isLiveSessionRunning.value) {
-                            voiceManager.startLiveConversation()
-                        }
+                        statusSubtitle = "ERR: $errMsg"
+                        voiceManager.speakResponse(
+                            text = "Sorry Sir, $errMsg",
+                            speechRate = preferences.getVoiceSpeed(),
+                            pitch = preferences.getVoicePitch()
+                        )
                     }
                 }
             }
