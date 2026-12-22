@@ -7,6 +7,8 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
@@ -312,7 +314,7 @@ requestClearAudioFocus()
                 val source = if (bargeInMode) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
 
                 recorder = AudioRecord(source, sampleRate, channelConfig, audioFormat, minBuf * 2)
-                if (recorder.state != AudioRecord.STATE_INITIALIZED) return@thread
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) return@Thread
 
                 val sessionId = recorder.audioSessionId
                 try {
