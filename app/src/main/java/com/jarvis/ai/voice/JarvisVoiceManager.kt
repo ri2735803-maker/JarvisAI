@@ -421,6 +421,7 @@ requestClearAudioFocus()
                                         }
                                     }
                                     break
+                                }
                             } else {
                                 silenceFrames = 0
                             }
@@ -500,4 +501,3 @@ requestClearAudioFocus()
         }
         tts = null
     }
-}
