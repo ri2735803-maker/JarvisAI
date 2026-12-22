@@ -276,7 +276,6 @@ requestClearAudioFocus()
 
     private fun playSingleSessionStartTone() {
         try {
-            mainHandler.postDelayed({ try { tg.release() } catch (_: Exception) {} }, 250L)
         } catch (_: Exception) {}
     }
 
