@@ -150,6 +150,11 @@ fun JarvisDashboardScreen(
         }
     }
 
+    val systemController = remember { JarvisSystemController(context) }
+    val actionPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { }
+
     fun submitPromptToJarvis(promptText: String) {
         val clean = promptText.trim()
         if (clean.isEmpty()) return
@@ -180,10 +185,6 @@ fun JarvisDashboardScreen(
         }
     }
 
-    val systemController = remember { JarvisSystemController(context) }
-    val actionPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { }
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
