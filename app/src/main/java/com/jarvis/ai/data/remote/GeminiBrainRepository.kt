@@ -216,7 +216,7 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
         return try {
             val uri = Uri.Builder()
                 .scheme("https")
-                .authority("https://googleapis.com")
+                    .authority("generativelanguage.googleapis.com")
                 .appendPath("v1beta")
                 .appendPath("models")
                 .appendPath("$modelId:generateContent")
