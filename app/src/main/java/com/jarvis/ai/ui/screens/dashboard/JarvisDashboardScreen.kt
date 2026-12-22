@@ -72,6 +72,7 @@ import com.jarvis.ai.ui.components.JarvisCoreOrb
 import com.jarvis.ai.ui.components.JarvisCoreState
 import com.jarvis.ai.ui.navigation.JarvisDrawerContent
 import com.jarvis.ai.voice.JarvisVoiceManager
+import com.jarvis.ai.system.JarvisSystemController
 import com.jarvis.ai.voice.VoiceEngineState
 import kotlinx.coroutines.launch
 
@@ -113,10 +114,19 @@ fun JarvisDashboardScreen(
                             statusSubtitle = "VOICE MUTED - TAP CORE TO RESUME"
                         } else if (reply.isNotBlank()) {
                             val showOnScreen = reply.contains("[SHOW_SCREEN]")
-                            val cleanReply = reply.replace("[SHOW_SCREEN]", "").trim()
-                            statusSubtitle = if (showOnScreen) cleanReply.take(160) else "SPEAKING - SPEAK ANYTIME TO INTERRUPT" 
+                            val rawNoScreen = reply.replace("[SHOW_SCREEN]", "").trim()
+                            val actionRes = systemController.parseAndExecute(rawNoScreen)
+                            val cleanReply = actionRes.cleanReply
+                            if (actionRes.missingPermission != null) {
+                                actionPermissionLauncher.launch(arrayOf(actionRes.missingPermission))
+                            }
+                            statusSubtitle = when {
+                                actionRes.actionExecuted -> actionRes.statusMessage.uppercase()
+                                showOnScreen -> cleanReply.take(160)
+                                else -> "SPEAKING - SPEAK ANYTIME TO INTERRUPT"
+                            }
                             voiceManager.speakResponse(
-                                text = reply.replace("[SHOW_SCREEN]", "").trim(),
+                                text = cleanReply,
                                 speechRate = preferences.getVoiceSpeed(),
                                 pitch = preferences.getVoicePitch()
                             )
@@ -150,8 +160,12 @@ fun JarvisDashboardScreen(
             val result = brainRepository.askJarvis(clean, includeContext = true)
             isThinking = false
             result.onSuccess { reply ->
+                val actionRes = systemController.parseAndExecute(reply.replace("[SHOW_SCREEN]", "").trim())
+                if (actionRes.missingPermission != null) {
+                    actionPermissionLauncher.launch(arrayOf(actionRes.missingPermission))
+                }
                 voiceManager.speakResponse(
-                    text = reply.replace("[SHOW_SCREEN]", "").trim(),
+                    text = actionRes.cleanReply,
                     speechRate = preferences.getVoiceSpeed(),
                     pitch = preferences.getVoicePitch()
                 )
@@ -166,6 +180,10 @@ fun JarvisDashboardScreen(
         }
     }
 
+    val systemController = remember { JarvisSystemController(context) }
+    val actionPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { }
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
