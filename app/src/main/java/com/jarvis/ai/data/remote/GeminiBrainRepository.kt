@@ -217,15 +217,9 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
     ): Result<String> {
         var connection: HttpURLConnection? = null
         return try {
-            val uri = Uri.Builder()
-                .scheme("https")
-                    .authority("generativelanguage.googleapis.com")
-                .appendPath("v1beta")
-                .appendPath("models")
-                .appendPath("$modelId:generateContent")
-                .appendQueryParameter("key", apiKey)
-                .build()
-            connection = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
+            val encodedKey = java.net.URLEncoder.encode(apiKey, "UTF-8")
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$encodedKey"
+            connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 12000
                 readTimeout = 20000
