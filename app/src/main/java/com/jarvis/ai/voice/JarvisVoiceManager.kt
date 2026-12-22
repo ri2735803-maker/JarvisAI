@@ -427,7 +427,6 @@ requestClearAudioFocus()
                             }
                         }
                     }
-                }
             } finally {
                 try { aec?.release() } catch (_: Exception) {}
                 try { ns?.release() } catch (_: Exception) {}
@@ -439,6 +438,8 @@ requestClearAudioFocus()
                 try { recorder?.release() } catch (_: Exception) {}
             }
         }.apply { isDaemon = true; start() }
+
+    }
 
     private fun pcmToWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
         val totalDataLen = pcm.size + 36
@@ -489,6 +490,7 @@ requestClearAudioFocus()
             }
         } catch (_: Exception) {
         }
+    }
 
     fun release() {
         stopAllVoiceActivity(manualStop = true)
@@ -498,5 +500,4 @@ requestClearAudioFocus()
         }
         tts = null
     }
-}
 }
