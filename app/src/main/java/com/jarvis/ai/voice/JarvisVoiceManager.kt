@@ -300,6 +300,13 @@ requestClearAudioFocus()
         vadThread = null
     }
 
+    private fun stopListeningInternal() {
+        isVadMonitoring = false
+        try { vadThread?.interrupt() } catch (_: Exception) {}
+        vadThread = null
+        mainHandler.post { _audioLevel.value = 0f }
+    }
+
     private fun startSilentVoiceMonitor(bargeInMode: Boolean = false) {
         if (isVadMonitoring || !_isLiveSessionRunning.value) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
