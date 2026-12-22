@@ -77,6 +77,9 @@ class GeminiBrainRepository(private val prefs: JarvisPreferences) {
     private fun resolveFastCandidateModels(): List<String> {
         val ordered = LinkedHashSet<String>()
         cachedWorkingModel?.takeIf { it.isNotBlank() }?.let { ordered.add(it) }
+        ordered.add("gemini-2.5-flash")
+        ordered.add("gemini-2.5-flash-lite")
+        ordered.add("gemini-2.0-flash")
         ordered.add("gemini-3-flash-preview")
         ordered.add("gemini-3.1-flash-lite-preview")
         ordered.add("gemini-3.1-pro-preview")
