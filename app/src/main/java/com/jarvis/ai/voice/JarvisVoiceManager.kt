@@ -316,45 +316,85 @@ requestClearAudioFocus()
                     isVadMonitoring = false
                     return@Thread
                 }
-                recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2
-                )
-                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    isVadMonitoring = false
-                    return@Thread
-                }
+            recorder = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                isVadMonitoring = false
+                return@Thread
+            }
+            val aec = try {
+                if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                    android.media.audiofx.AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+                } else null
+            } catch (_: Exception) { null }
+            val ns = try {
+                if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                    android.media.audiofx.NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+                } else null
+            } catch (_: Exception) { null }
+
+            try {
                 recorder.startRecording()
                 val shortBuf = ShortArray(minBuf / 2)
-                val byteBuf = ByteArray(shortBuf.size * 2)
+                val preBuffer = java.util.ArrayDeque<ByteArray>()
                 var isRecordingSpeech = false
                 var speechFrames = 0
                 var silenceFrames = 0
-                val triggerRms = if (bargeInMode) 850.0 else 190.0
-                val triggerFramesNeeded = if (bargeInMode) 2 else 1
+                var ambientSum = 0.0
+                var ambientCount = 0
+                var ambientFloor = 160.0
 
                 while (isVadMonitoring && _isLiveSessionRunning.value) {
                     val read = recorder.read(shortBuf, 0, shortBuf.size)
                     if (read > 0) {
                         var sum = 0.0
+                        val frameBytes = ByteArray(read * 2)
                         for (i in 0 until read) {
                             val sample = shortBuf[i]
                             val v = sample.toDouble()
                             sum += v * v
-                            byteBuf[i * 2] = (sample.toInt() and 0xFF).toByte()
-                            byteBuf[i * 2 + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
+                            frameBytes[i * 2] = (sample.toInt() and 0xFF).toByte()
+                            frameBytes[i * 2 + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
                         }
                         val rms = kotlin.math.sqrt(sum / read)
-                        if (!bargeInMode || isRecordingSpeech) {
-                            _audioLevel.value = ((rms - 120.0) / 1800.0).toFloat().coerceIn(0f, 1f)
+
+                        if (!isRecordingSpeech && ambientCount < 6) {
+                            ambientSum += rms
+                            ambientCount++
+                            ambientFloor = (ambientSum / ambientCount).coerceIn(110.0, 420.0)
                         }
+
+                        val startThreshold = if (bargeInMode) {
+                            maxOf(1650.0, ambientFloor * 4.2)
+                        } else {
+                            maxOf(340.0, ambientFloor * 2.15)
+                        }
+                        val stopThreshold = maxOf(250.0, ambientFloor * 1.45)
+                        val framesNeeded = if (bargeInMode) 4 else 2
+
+                        if (!bargeInMode || isRecordingSpeech) {
+                            _audioLevel.value = ((rms - ambientFloor) / 1800.0).toFloat().coerceIn(0f, 1f)
+                        }
+
                         if (!isRecordingSpeech) {
-                            if (rms > triggerRms) {
+                            while (preBuffer.size >= 6) preBuffer.removeFirst()
+                            preBuffer.addLast(frameBytes)
+
+                            if (rms > startThreshold) {
                                 speechFrames++
-                                pcmOut.write(byteBuf, 0, read * 2)
-                                if (speechFrames >= triggerFramesNeeded) {
+                                if (speechFrames >= framesNeeded) {
                                     isRecordingSpeech = true
                                     silenceFrames = 0
+                                    pcmOut.reset()
+                                    for (chunk in preBuffer) {
+                                        pcmOut.write(chunk)
+                                    }
+                                    preBuffer.clear()
                                     if (bargeInMode) {
                                         mainHandler.post {
                                             stopSpeakingOnly()
@@ -364,11 +404,10 @@ requestClearAudioFocus()
                                 }
                             } else {
                                 speechFrames = 0
-                                pcmOut.reset()
                             }
                         } else {
-                            pcmOut.write(byteBuf, 0, read * 2)
-                            if (rms < 280.0) {
+                            pcmOut.write(frameBytes)
+                            if (rms < stopThreshold) {
                                 silenceFrames++
                                 if (silenceFrames >= 16 || pcmOut.size() > sampleRate * 2 * 15) {
                                     isVadMonitoring = false
@@ -377,7 +416,8 @@ requestClearAudioFocus()
                                         _audioLevel.value = 0f
                                         if (_isLiveSessionRunning.value) {
                                             _voiceState.value = VoiceEngineState.PROCESSING
-                                            onAudioCaptured?.invoke(wavData)
+                                        }
+                                        onAudioCaptured?.invoke(wavData)
                                         }
                                     }
                                     break
@@ -388,6 +428,10 @@ requestClearAudioFocus()
                         }
                     }
                 }
+            } finally {
+                try { aec?.release() } catch (_: Exception) {}
+                try { ns?.release() } catch (_: Exception) {}
+            }
             } catch (_: Exception) {
             } finally {
                 isVadMonitoring = false
