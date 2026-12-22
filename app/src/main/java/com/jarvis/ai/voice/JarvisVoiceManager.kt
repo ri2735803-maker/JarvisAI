@@ -441,7 +441,6 @@ requestClearAudioFocus()
 
     }
 
-    }
     private fun pcmToWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
         val totalDataLen = pcm.size + 36
         val byteRate = sampleRate * channels * bitsPerSample / 8
@@ -501,3 +500,4 @@ requestClearAudioFocus()
         }
         tts = null
     }
+}
