@@ -312,6 +312,7 @@ requestClearAudioFocus()
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
 
         isVadMonitoring = true
+        if (!bargeInMode) { mainHandler.post { _voiceState.value = VoiceEngineState.LISTENING } }
         vadThread = Thread {
             var recorder: AudioRecord? = null
             var aec: AcousticEchoCanceler? = null
