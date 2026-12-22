@@ -1,6 +1,9 @@
 package com.jarvis.ai.voice
 
 import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
