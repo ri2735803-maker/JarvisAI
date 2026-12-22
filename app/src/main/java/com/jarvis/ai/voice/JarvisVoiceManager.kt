@@ -300,7 +300,7 @@ requestClearAudioFocus()
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
 
         isVadMonitoring = true
-        vadThread = thread(start = false) {
+        vadThread = Thread {
             var recorder: AudioRecord? = null
             var aec: AcousticEchoCanceler? = null
             var ns: NoiseSuppressor? = null
