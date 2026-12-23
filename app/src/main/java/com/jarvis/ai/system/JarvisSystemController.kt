@@ -12,7 +12,6 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.provider.ContactsContract
-import android.provider.Settings
 import android.telecom.TelecomManager
 import androidx.core.content.ContextCompat
 
