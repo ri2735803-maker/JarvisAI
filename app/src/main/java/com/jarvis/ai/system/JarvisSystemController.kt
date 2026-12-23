@@ -2,6 +2,8 @@ package com.jarvis.ai.system
 
 import android.Manifest
 import android.content.Context
+import com.jarvis.ai.service.JarvisAccessibilityService
+import android.provider.Settings
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -45,6 +47,11 @@ class JarvisSystemController(private val context: Context) {
             "BRIGHTNESS" -> adjustBrightness(cleanText, param)
             "SETTINGS" -> openSystemSettings(cleanText, param)
             "YOUTUBE" -> searchAndPlayYouTube(cleanText, param)
+            "TAP" -> performUiTap(cleanText, param)
+            "TYPE" -> performUiType(cleanText, param)
+            "SCROLL" -> performUiScroll(cleanText, param)
+            "NAV" -> performUiNav(cleanText, param)
+            "WHATSAPP" -> sendWhatsAppMessage(cleanText, param)
             "CALL" -> callContactOrNumber(cleanText, param)
             else -> ActionExecutionResult(cleanText, false, "Unknown action: $actionType")
         }
@@ -257,6 +264,73 @@ class JarvisSystemController(private val context: Context) {
             null
         } finally {
             cursor?.close()
+        }
+    }
+
+    private fun ensureAccessibility(reply: String): JarvisAccessibilityService? {
+        val svc = JarvisAccessibilityService.instance
+        if (svc == null) {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+        return svc
+    }
+
+    private fun performUiTap(reply: String, target: String): ActionExecutionResult {
+        val svc = ensureAccessibility(reply) ?: return ActionExecutionResult(
+            "Please enable JARVIS AI in Accessibility settings first, Sir.", false, "ENABLE ACCESSIBILITY"
+        )
+        val ok = svc.clickByText(target)
+        return ActionExecutionResult(reply, ok, if (ok) "TAPPED: ${target.uppercase()}" else "NOT FOUND: ${target.uppercase()}")
+    }
+
+    private fun performUiType(reply: String, text: String): ActionExecutionResult {
+        val svc = ensureAccessibility(reply) ?: return ActionExecutionResult(
+            "Please enable JARVIS AI in Accessibility settings first, Sir.", false, "ENABLE ACCESSIBILITY"
+        )
+        val ok = svc.typeText(text)
+        return ActionExecutionResult(reply, ok, if (ok) "TYPED TEXT" else "NO INPUT FIELD")
+    }
+
+    private fun performUiScroll(reply: String, dir: String): ActionExecutionResult {
+        val svc = ensureAccessibility(reply) ?: return ActionExecutionResult(
+            "Please enable JARVIS AI in Accessibility settings first, Sir.", false, "ENABLE ACCESSIBILITY"
+        )
+        val down = !dir.uppercase().contains("UP")
+        val ok = svc.scrollScreen(down)
+        return ActionExecutionResult(reply, ok, if (ok) "SCROLLED" else "CANNOT SCROLL")
+    }
+
+    private fun performUiNav(reply: String, nav: String): ActionExecutionResult {
+        val svc = ensureAccessibility(reply) ?: return ActionExecutionResult(
+            "Please enable JARVIS AI in Accessibility settings first, Sir.", false, "ENABLE ACCESSIBILITY"
+        )
+        val ok = if (nav.uppercase().contains("HOME")) svc.performHome() else svc.performBack()
+        return ActionExecutionResult(reply, ok, "NAV: ${nav.uppercase()}")
+    }
+
+    private fun sendWhatsAppMessage(reply: String, param: String): ActionExecutionResult {
+        val parts = param.split("|", limit = 2)
+        val target = parts.getOrNull(0)?.trim().orEmpty()
+        val msg = parts.getOrNull(1)?.trim().orEmpty()
+        val number = findContactPhoneNumber(target)?.replace(Regex("[^+0-9]"), "")
+        return try {
+            val encoded = android.net.Uri.encode(msg)
+            val uri = if (!number.isNullOrBlank()) {
+                android.net.Uri.parse("https://api.whatsapp.com/send?phone=$number&text=$encoded")
+            } else {
+                android.net.Uri.parse("https://api.whatsapp.com/send?phone=$number&text=$encoded")
+            }
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage("com.whatsapp")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            ActionExecutionResult(reply, true, "WHATSAPP: ${target.uppercase()}")
+        } catch (_: Exception) {
+            ActionExecutionResult(reply, false, "WHATSAPP FAILED")
         }
     }
 }
