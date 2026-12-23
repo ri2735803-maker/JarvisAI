@@ -3,7 +3,6 @@ package com.jarvis.ai.system
 import android.Manifest
 import android.content.Context
 import com.jarvis.ai.service.JarvisAccessibilityService
-import android.provider.Settings
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -315,7 +314,7 @@ class JarvisSystemController(private val context: Context) {
         val parts = param.split("|", limit = 2)
         val target = parts.getOrNull(0)?.trim().orEmpty()
         val msg = parts.getOrNull(1)?.trim().orEmpty()
-        val number = findContactPhoneNumber(target)?.replace(Regex("[^+0-9]"), "")
+        val number = findContactNumberByName(target)?.replace(Regex("[^+0-9]"), "")
         return try {
             val encoded = android.net.Uri.encode(msg)
             val uri = if (!number.isNullOrBlank()) {
