@@ -153,7 +153,7 @@ fun JarvisDashboardScreen(
     val systemController = remember { JarvisSystemController(context) }
     val actionPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { }
+    ) { _: Map<String, Boolean> -> }
 
     fun submitPromptToJarvis(promptText: String) {
         val clean = promptText.trim()
