@@ -99,6 +99,11 @@ fun JarvisDashboardScreen(
     var currentSystemMode by remember { mutableStateOf("NORMAL") }
     var typedQuery by remember { mutableStateOf("") }
 
+    val systemController = remember { JarvisSystemController(context) }
+    val actionPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _: Map<String, Boolean> -> }
+
     LaunchedEffect(voiceManager) {
         voiceManager.onAudioCaptured = { wavBytes ->
             if (!isThinking) {
@@ -118,7 +123,7 @@ fun JarvisDashboardScreen(
                             val actionRes = systemController.parseAndExecute(rawNoScreen)
                             val cleanReply = actionRes.cleanReply
                             if (actionRes.missingPermission != null) {
-                                actionPermissionLauncher.launch(arrayOf(actionRes.missingPermission))
+                                actionPermissionLauncher.launch(arrayOf(actionRes.missingPermission!!))
                             }
                             statusSubtitle = when {
                                 actionRes.actionExecuted -> actionRes.statusMessage.uppercase()
@@ -150,10 +155,6 @@ fun JarvisDashboardScreen(
         }
     }
 
-    val systemController = remember { JarvisSystemController(context) }
-    val actionPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { _: Map<String, Boolean> -> }
 
     fun submitPromptToJarvis(promptText: String) {
         val clean = promptText.trim()
@@ -167,7 +168,7 @@ fun JarvisDashboardScreen(
             result.onSuccess { reply ->
                 val actionRes = systemController.parseAndExecute(reply.replace("[SHOW_SCREEN]", "").trim())
                 if (actionRes.missingPermission != null) {
-                    actionPermissionLauncher.launch(arrayOf(actionRes.missingPermission))
+                    actionPermissionLauncher.launch(arrayOf(actionRes.missingPermission!!))
                 }
                 voiceManager.speakResponse(
                     text = actionRes.cleanReply,
