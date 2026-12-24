@@ -166,7 +166,9 @@ fun JarvisDashboardScreen(
             val result = brainRepository.askJarvis(clean, includeContext = true)
             isThinking = false
             result.onSuccess { reply ->
-                val actionRes = systemController.parseAndExecute(reply.replace("[SHOW_SCREEN]", "").trim())
+                val showOnScreen = reply.contains("[SHOW_SCREEN]")
+                    val actionRes = systemController.parseAndExecute(reply.replace("[SHOW_SCREEN]", "").trim())
+                    statusSubtitle = if (actionRes.actionExecuted) actionRes.statusMessage.uppercase() else if (showOnScreen) actionRes.cleanReply.take(160) else actionRes.cleanReply.take(120)
                 if (actionRes.missingPermission != null) {
                     actionPermissionLauncher.launch(arrayOf(actionRes.missingPermission!!))
                 }
