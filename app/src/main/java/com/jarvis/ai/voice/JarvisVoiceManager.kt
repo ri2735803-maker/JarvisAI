@@ -327,7 +327,8 @@ requestClearAudioFocus()
                 recorder = AudioRecord(source, sampleRate, channelConfig, audioFormat, minBuf * 2)
                 if (recorder.state != AudioRecord.STATE_INITIALIZED) return@Thread
 
-                val sessionId = recorder.audioSessionId
+                var agc: android.media.audiofx.AutomaticGainControl? = null
+            val sessionId = recorder.audioSessionId
                 try {
                     if (AcousticEchoCanceler.isAvailable()) {
                         aec = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
@@ -339,7 +340,12 @@ requestClearAudioFocus()
                     }
                 } catch (_: Exception) {}
 
-                recorder.startRecording()
+                try {
+                if (android.media.audiofx.AutomaticGainControl.isAvailable()) {
+                    agc = android.media.audiofx.AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+                }
+            } catch (_: Exception) {}
+            recorder.startRecording()
                 val shortBuf = ShortArray(minBuf / 2)
                 val preBuffer = java.util.ArrayDeque<ByteArray>()
                 val pcmOut = java.io.ByteArrayOutputStream()
@@ -350,20 +356,38 @@ requestClearAudioFocus()
                 var ambientSum = 0.0
                 var ambientCount = 0
                 var ambientFloor = 160.0
+            var calibSamples = 0
+            var calibSum = 0.0
+            var isCalibrated = false
+            var activeSpeechFrames = 0
+            var activeRmsSum = 0.0
 
                 while (isVadMonitoring && _isLiveSessionRunning.value) {
                     val read = recorder.read(shortBuf, 0, shortBuf.size)
                     if (read > 0) {
                         var sum = 0.0
+                    var zeroCrossings = 0
+                    var prevSign = shortBuf[0] >= 0
                         val frameBytes = ByteArray(read * 2)
                         for (i in 0 until read) {
                             val sample = shortBuf[i]
                             val v = sample.toDouble()
                             sum += v * v
+                        val curSign = sample >= 0
+                        if (i > 0 && curSign != prevSign) { zeroCrossings++; prevSign = curSign }
                             frameBytes[i * 2] = (sample.toInt() and 0xFF).toByte()
                             frameBytes[i * 2 + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
                         }
                         val rms = kotlin.math.sqrt(sum / read)
+                    val zcr = zeroCrossings.toFloat() / read.toFloat()
+                    if (!isCalibrated) {
+                        calibSum += rms; calibSamples += read
+                        if (calibSamples >= (sampleRate * 0.4).toInt()) {
+                            ambientFloor = (calibSum / (calibSamples.toDouble() / read).coerceAtLeast(1.0)).coerceIn(90.0, 900.0)
+                            isCalibrated = true
+                        }
+                        continue
+                    }
                         val normalizedLevel = ((rms - ambientFloor) / 2200.0).toFloat().coerceIn(0f, 1f)
                         mainHandler.post { _audioLevel.value = normalizedLevel }
 
@@ -424,7 +448,8 @@ requestClearAudioFocus()
                 }
             } catch (_: Exception) {
             } finally {
-                try { aec?.release() } catch (_: Exception) {}
+                try { agc?.release() } catch (_: Exception) {}
+            try { aec?.release() } catch (_: Exception) {}
                 try { ns?.release() } catch (_: Exception) {}
                 isVadMonitoring = false
                 try { recorder?.stop() } catch (_: Exception) {}
